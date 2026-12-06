@@ -94,6 +94,11 @@ and `focus` on `window`. Many apps refetch when a tab becomes active again
 listeners). Headless browsers do not fire these events when you move between
 pages, so without this call those handlers never run in a test.
 
+If the tab is navigating when `focus()` runs (an app that reloads when another
+tab changes the session, say), it waits for the new document and dispatches
+the events once more. If that document is replaced too, `focus()` returns
+without error: a freshly loaded page fetches its state anyway.
+
 ### `expectEventually(page, fn, { timeout, interval, message })`
 
 Calls `fn(page)` until it neither throws nor returns `false`, then resolves

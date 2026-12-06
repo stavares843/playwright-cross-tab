@@ -2,7 +2,7 @@
 
 const { test: playwrightTest } = require('@playwright/test');
 const { test, expect } = require('./fixtures');
-const { withTabs, expectEventually, watchFailedRequests, watchGraphQLErrors, watchErrors } = require('../lib');
+const { withTabs, focus, expectEventually, watchFailedRequests, watchGraphQLErrors, watchErrors } = require('../lib');
 
 test.describe('tabs fixture', () => {
   test('a and b are two pages in one context and share storage and cookies', async ({ tabs, app, page }) => {
@@ -39,6 +39,48 @@ test.describe('tabs fixture', () => {
     await tabs.focus(tabs.b);
     expect(await tabs.b.evaluate(() => window.seen)).toEqual(['visibilitychange', 'focus']);
     expect(await tabs.a.evaluate(() => window.seen)).toEqual([]);
+  });
+});
+
+test.describe('focus() while tab B navigates', () => {
+  test('does not throw when tab B reloads on the storage event', async ({ tabs, app }) => {
+    for (let i = 0; i < 20; i++) {
+      await tabs.a.goto(app.url());
+      await tabs.b.goto(app.url());
+      // Like an app that reloads when another tab changes the session.
+      await tabs.b.evaluate((delay) => {
+        window.addEventListener('storage', () => {
+          setTimeout(() => {
+            location.href = location.pathname + '?mode=fixed&n=' + Math.random();
+          }, delay);
+        });
+      }, i % 3);
+      await tabs.a.evaluate(() => localStorage.setItem('authVersion', String(Math.random())));
+      await tabs.focus(tabs.b);
+      await tabs.b.waitForLoadState('load');
+    }
+  });
+
+  test('retries once after the context is destroyed, and treats a second navigation as success', async () => {
+    const destroyed = new Error('page.evaluate: Execution context was destroyed, most likely because of a navigation');
+    const calls = [];
+    const fakePage = (failures) => ({
+      bringToFront: async () => calls.push('bringToFront'),
+      waitForLoadState: async (state) => calls.push(state),
+      evaluate: async () => {
+        calls.push('evaluate');
+        if (failures-- > 0) throw destroyed;
+      },
+    });
+    await focus(fakePage(1));
+    expect(calls).toEqual(['bringToFront', 'evaluate', 'domcontentloaded', 'evaluate']);
+
+    calls.length = 0;
+    await focus(fakePage(5));
+    expect(calls).toEqual(['bringToFront', 'evaluate', 'domcontentloaded', 'evaluate']);
+
+    const other = { ...fakePage(0), evaluate: async () => { throw new Error('Target page, context or browser has been closed'); } };
+    await expect(focus(other)).rejects.toThrow(/has been closed/);
   });
 });
 
