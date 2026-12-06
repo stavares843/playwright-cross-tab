@@ -1,5 +1,6 @@
 import type { BrowserContext, Page } from '@playwright/test';
 import type { Tabs } from './types';
+import { messageOf } from './errors';
 
 /**
  * Brings the page to front and fires visibilitychange and focus, which headless browsers skip, so
@@ -9,15 +10,15 @@ export async function focus(page: Page): Promise<void> {
   await page.bringToFront();
   try {
     await dispatchFocusEvents(page);
-  } catch (error: any) {
-    if (!NAVIGATED.test(error && error.message)) throw error;
+  } catch (error) {
+    if (!NAVIGATED.test(messageOf(error) ?? '')) throw error;
     // The document the events were meant for is gone (an app reloading on a storage event, say).
     await page.waitForLoadState('domcontentloaded').catch(() => {});
     try {
       await dispatchFocusEvents(page);
-    } catch (retryError: any) {
+    } catch (retryError) {
       // Navigating again: a freshly loaded document fetches its state anyway.
-      if (!NAVIGATED.test(retryError && retryError.message)) throw retryError;
+      if (!NAVIGATED.test(messageOf(retryError) ?? '')) throw retryError;
     }
   }
 }

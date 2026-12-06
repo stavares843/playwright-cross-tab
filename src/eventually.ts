@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test';
 import type { EventuallyAttempt, EventuallyOptions } from './types';
+import { errorMessage, messageOf } from './errors';
 
 /** Stops retrying at once, for failures waiting cannot fix. Internal, not public API. */
 export class StopRetrying extends Error {}
@@ -27,7 +28,7 @@ export async function expectEventually<T>(
   const { timeout = 5000, interval = 100, message } = options;
   const once = !(timeout > 0);
   const deadline = Date.now() + timeout;
-  let lastError: any;
+  let lastError: unknown;
   for (let attempts = 0; ; attempts++) {
     const remaining = deadline - Date.now();
     // An attempt started just before the deadline would be cut off, and its timeout would
@@ -43,19 +44,19 @@ export async function expectEventually<T>(
       const result = once ? await attempt : await within(attempt, remaining);
       if (result === TIMED_OUT) {
         controller.abort(new DOMException('expectEventually: the attempt ran out of time', 'TimeoutError'));
-        const before = lastError && lastError.message ? `; the attempt before it failed with: ${lastError.message}` : '';
+        const before = messageOf(lastError) ? `; the attempt before it failed with: ${messageOf(lastError)}` : '';
         throw new Error(`the callback was still running when the time ran out${before}`);
       }
       if (result === false) throw new Error('the callback returned false');
       return result as T;
-    } catch (error: any) {
+    } catch (error) {
       if (error instanceof StopRetrying) throw error;
       lastError = error;
     }
     if (once || Date.now() >= deadline) break;
     await new Promise((resolve) => setTimeout(resolve, interval));
   }
-  const detail = lastError && lastError.message ? lastError.message : String(lastError);
+  const detail = errorMessage(lastError);
   throw new Error(
     `${message || 'expectEventually: condition not met'} (${once ? 'timeout 0: tried once' : `waited ${timeout}ms`})\nLast failure: ${detail}`,
     { cause: lastError },

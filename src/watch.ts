@@ -3,6 +3,7 @@ import type {
   ErrorEntry, ErrorsShown, ErrorWatcherOptions, FailedRequestOptions, FlushOptions, GraphQLErrorEntry, GraphQLErrorOptions,
   HttpErrorEntry, NetworkErrorEntry, UrlFilter, Watcher, WebSocketErrorEntry, WebSocketOptions,
 } from './types';
+import { errorMessage } from './errors';
 
 function matches(filter: UrlFilter | undefined, url: string): boolean {
   if (!filter) return true;
@@ -80,7 +81,7 @@ function createWatcher<E extends ErrorEntry>(
   // One per running flush(): its own ignore rules and the time of the last activity it cares about.
   const flushes = new Set<FlushState>();
   // Errors thrown by the caller's `ignore` callback. flush() reports them.
-  const callbackErrors: { error: any; entry: ErrorEntry }[] = [];
+  const callbackErrors: { error: unknown; entry: ErrorEntry }[] = [];
   let stopped = false;
   const on = (event: string, handler: (arg: any) => void): void => {
     page.on(event as 'request', handler);
@@ -154,8 +155,8 @@ function createWatcher<E extends ErrorEntry>(
   }
 
   async function waitQuiet(options: FlushOptions = {}): Promise<string[]> {
-    await ready.catch((error: any) => {
-      throw new Error(`${label}: setup failed: ${(error && error.message) || error}`, { cause: error });
+    await ready.catch((error: unknown) => {
+      throw new Error(`${label}: setup failed: ${errorMessage(error)}`, { cause: error });
     });
     const { quiet = FLUSH_QUIET, timeout = FLUSH_TIMEOUT } = options;
     const state: FlushState = { options, lastActivity: Date.now() };
@@ -190,7 +191,7 @@ function createWatcher<E extends ErrorEntry>(
     const more = callbackErrors.length > 1 ? ` (and ${callbackErrors.length - 1} more)` : '';
     callbackErrors.length = 0;
     throw new Error(
-      `${label}: the ignore callback threw on ${describe(entry)}: ${(error && error.message) || error}${more}. The entry was kept.`,
+      `${label}: the ignore callback threw on ${describe(entry)}: ${errorMessage(error)}${more}. The entry was kept.`,
       { cause: error },
     );
   }
@@ -341,10 +342,10 @@ export function watchGraphQLErrors(page: Page, options: GraphQLErrorOptions = {}
               record(entry);
             }
           },
-          (error: any) => {
+          (error: unknown) => {
             // The body is gone or not JSON: a failing status is an error on its own, a lower one
             // might have carried errors, so it is kept aside as unreadable.
-            const reason = String((error && error.message) || error).split('\n')[0];
+            const reason = errorMessage(error).split('\n')[0];
             const entry: GraphQLErrorEntry = { ...base(), bodyUnavailable: true, errors: [{ message: `body unavailable: ${reason}` }] };
             if (ignored(ignore, entry)) return;
             requestOf.set(entry, response.request());
@@ -414,8 +415,8 @@ export function watchWebSockets(page: Page, options: WebSocketOptions = {}): Wat
             let flagged: boolean;
             try {
               flagged = frame(payload, url);
-            } catch (error: any) {
-              add({ kind: 'websocket', event: 'frame', url, payload, error: String((error && error.message) || error) });
+            } catch (error) {
+              add({ kind: 'websocket', event: 'frame', url, payload, error: errorMessage(error) });
               return;
             }
             if (flagged) add({ kind: 'websocket', event: 'frame', url, payload });

@@ -131,7 +131,7 @@ async function propagates<T>(
     await focus(b);
     let last = before;
     let readSucceeded = false;
-    let readFailure: any; // the error from the latest read of B, if that read threw
+    let readFailure: unknown; // the error from the latest read of B, if that read threw
     await expectEventually(
       b,
       async (page) => {
@@ -152,7 +152,7 @@ async function propagates<T>(
       // Names B's last value or why reading B failed; a cut-off last attempt is a read failure
       // only if no read of B ever came back.
       if (readFailure || !readSucceeded) {
-        const cause = readFailure ? readFailure.message || String(readFailure) : 'it was still running when the time ran out';
+        const cause = readFailure ? errorMessage(readFailure) : 'it was still running when the time ran out';
         throw new Error(
           `${name}: tab A changed ${noun} to ${show(expected)}, but reading tab B failed: ${cause} (waited ${timeout}ms)`,
           { cause: readFailure || error },
