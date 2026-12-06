@@ -66,15 +66,25 @@ async function checkWrite<T>(name: string, b: Page, options: WriteCheck<T>, expe
   }
 
   const watcher = watchErrors(b, errorOptions);
-  await watcher.ready;
   let writeError: any;
+  let entries: ErrorEntry[];
   try {
-    await writeInB!(b, expected);
-  } catch (error) {
-    writeError = error;
+    await watcher.ready;
+    try {
+      await writeInB!(b, expected);
+    } catch (error) {
+      writeError = error;
+    }
+    try {
+      entries = await watcher.flush(flush);
+    } catch (flushError: any) {
+      if (!writeError) throw flushError;
+      // The write's own failure is the headline; the flush failure follows it.
+      throw new Error(`${name}: ${failed}: ${writeError.message}\n${flushError.message}`, { cause: writeError });
+    }
+  } finally {
+    watcher.stop();
   }
-  const entries = await watcher.flush(flush);
-  watcher.stop();
   if (writeError) {
     parts.push(`${name}: ${failed}: ${writeError.message}`);
   }

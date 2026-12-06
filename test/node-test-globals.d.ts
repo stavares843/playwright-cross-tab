@@ -23,6 +23,7 @@ declare module 'node:events' {
     on(event: string, listener: (...args: any[]) => void): this;
     off(event: string, listener: (...args: any[]) => void): this;
     emit(event: string, ...args: unknown[]): boolean;
+    listenerCount(event: string): number;
   }
 }
 

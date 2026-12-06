@@ -1,3 +1,5 @@
+import type { EventEmitter } from 'node:events';
+import type { Page } from '@playwright/test';
 import { test, expect, openBoth } from './fixtures';
 import { contextSwitchPropagates, roleChangePropagates, logoutPropagates, expectEventually } from '../dist';
 
@@ -126,6 +128,25 @@ test.describe('contextSwitchPropagates', () => {
     await expect(contextSwitchPropagates(tabs, { ...rest, writeInB, flush: { quiet: 1000 } })).rejects.toThrow(
       /tab B produced 1 error\(s\) during the write that the UI did not show:\n  - GET .*\/status\/500: HTTP 500/,
     );
+  });
+
+  test('a write that throws keeps its error when the flush after it fails, and the watcher still stops', async ({ tabs, app }) => {
+    await openBoth(tabs, app, 'fixed');
+    const listeners = () => (tabs.b as unknown as EventEmitter).listenerCount('request');
+    const before = listeners();
+    const writeInB = async (page: Page) => {
+      await page.evaluate(() => {
+        fetch('/poll');
+      });
+      throw new Error('the note never appeared');
+    };
+    const flush = { timeout: 1000, onFlushTimeout: 'throw' as const };
+    const error = await contextSwitchPropagates(tabs, { ...options(app), writeInB, flush }).catch((e) => e);
+    expect(error.message).toMatch(
+      /^contextSwitchPropagates: the write in tab B did not target 'work': the note never appeared\n.*flush\(\) gave up after 1000ms/,
+    );
+    expect(error.cause.message).toBe('the note never appeared');
+    expect(listeners()).toBe(before);
   });
 
   test('a tab B that polls does not hold the write check up when the poll is left out with flush.ignore', async ({ tabs, app }) => {
