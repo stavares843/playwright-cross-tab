@@ -44,6 +44,7 @@
   },
   "scripts": {
     "test": "playwright test",
+    "test:stress": "playwright test --grep @deadline --repeat-each=25 --workers=8",
     "demo": "node test/demo/server.js"
   },
   "peerDependencies": {

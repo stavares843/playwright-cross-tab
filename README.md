@@ -122,7 +122,10 @@ await expectEventually(tabs.b, async (page) =>
 ```
 
 Each attempt is raced against the time left, so a call never runs much past
-`timeout`. An attempt that is still running when time runs out is abandoned.
+`timeout`. After the first attempt, a new one is only started if at least
+`interval` ms are left, so the failure reported is a real one rather than an
+attempt cut off at the deadline. An attempt that is still running when time
+runs out is abandoned.
 The callback gets `{ signal }` as its second argument, an `AbortSignal` that
 is aborted (with a `TimeoutError`) at that moment. JavaScript cannot stop a
 running function from outside, so the attempt keeps going unless it checks

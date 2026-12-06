@@ -189,6 +189,22 @@ test.describe('expectEventually', () => {
     await expect.poll(() => stopped, { timeout: 1000 }).toBe(true);
   });
 
+  test('does not start an attempt with less than one interval left @deadline', async ({ page }) => {
+    // Each attempt takes 60 ms and fails. Started at 0, 160, 320, 480 and
+    // 640 ms, the fifth would have 40 ms left and be cut off, replacing the
+    // real failure with "still running". It is not started.
+    const started = Date.now();
+    const starts = [];
+    const fn = async () => {
+      starts.push(Date.now() - started);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      throw new Error('still wrong');
+    };
+    const error = await expectEventually(page, fn, { timeout: 680, interval: 100 }).catch((e) => e);
+    expect(error.message).toMatch(/\(waited 680ms\)\nLast failure: still wrong$/);
+    for (const at of starts.slice(1)) expect(680 - at).toBeGreaterThanOrEqual(100);
+  });
+
   test('a slow last attempt still reports the failure before it', async ({ page }) => {
     let calls = 0;
     const fn = () => (++calls === 1 ? Promise.reject(new Error('first try failed')) : new Promise(() => {}));

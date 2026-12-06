@@ -84,7 +84,7 @@ test.describe('contextSwitchPropagates', () => {
     await contextSwitchPropagates(tabs, options(app));
   });
 
-  test('fails when tab B keeps showing the old workspace', async ({ tabs, app }) => {
+  test('fails when tab B keeps showing the old workspace @deadline', async ({ tabs, app }) => {
     await openBoth(tabs, app, 'buggy');
     await expect(contextSwitchPropagates(tabs, options(app))).rejects.toThrow(
       /tab A changed context to 'work' but tab B still reports 'personal'/,
@@ -207,7 +207,7 @@ test.describe('roleChangePropagates', () => {
     expect(app.state.notes.personal).toHaveLength(1);
   });
 
-  test('fails when tab B keeps the old role', async ({ tabs, app }) => {
+  test('fails when tab B keeps the old role @deadline', async ({ tabs, app }) => {
     await openBoth(tabs, app, 'buggy');
     await expect(roleChangePropagates(tabs, options(app))).rejects.toThrow(
       /tab A changed role to 'viewer' but tab B still reports 'editor'/,
@@ -293,7 +293,7 @@ test.describe('argument checks', () => {
     await expect(logoutPropagates({ a: tabs.a }, { logout() {}, isLoggedOut() {} })).rejects.toThrow(/\{ a, b \}/);
   });
 
-  test('a read of tab B that keeps failing is reported as such, with its cause', async ({ tabs, app }) => {
+  test('a read of tab B that keeps failing is reported as such, with its cause @deadline', async ({ tabs, app }) => {
     await openBoth(tabs, app, 'fixed');
     const currentContext = async (page) => {
       if (page === tabs.b && (await page.getByTestId('workspace').textContent()) === 'work') {
@@ -305,6 +305,40 @@ test.describe('argument checks', () => {
       contextSwitchPropagates(tabs, { switchTo: app.switchTo, currentContext, target: 'work', timeout }),
     ).rejects.toThrow(
       /tab A changed context to 'work', but reading tab B failed: the workspace badge is detached \(waited 1500ms\)/,
+    );
+  });
+
+  test('a read of tab B cut off by the deadline still reports the last value B gave @deadline', async ({ tabs, app }) => {
+    await openBoth(tabs, app, 'buggy');
+    let switched = 0;
+    // B answers 'personal' until 300 ms before the deadline, then hangs, like
+    // a locator wait that outlives the time left.
+    const currentContext = async (page) => {
+      if (page === tabs.b && switched && Date.now() > switched + timeout - 300) return new Promise(() => {});
+      return app.currentWorkspace(page);
+    };
+    const switchTo = async (page, target) => {
+      await app.switchTo(page, target);
+      switched = Date.now();
+    };
+    await expect(contextSwitchPropagates(tabs, { switchTo, currentContext, target: 'work', timeout })).rejects.toThrow(
+      /tab A changed context to 'work' but tab B still reports 'personal' \(waited 1500ms\)$/,
+    );
+  });
+
+  test('a read of tab B that never comes back is reported as a read failure @deadline', async ({ tabs, app }) => {
+    await openBoth(tabs, app, 'buggy');
+    let switched = false;
+    const currentContext = async (page) => {
+      if (page === tabs.b && switched) return new Promise(() => {});
+      return app.currentWorkspace(page);
+    };
+    const switchTo = async (page, target) => {
+      await app.switchTo(page, target);
+      switched = true;
+    };
+    await expect(contextSwitchPropagates(tabs, { switchTo, currentContext, target: 'work', timeout })).rejects.toThrow(
+      /reading tab B failed: it was still running when the time ran out \(waited 1500ms\)$/,
     );
   });
 
