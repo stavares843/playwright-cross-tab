@@ -553,6 +553,20 @@ test.describe('watchers', () => {
     expect(errors.entries.map((e: any) => e.status)).toEqual([500]);
   });
 
+  test('clear() also forgets a throw from the ignore callback', async ({ page, app }) => {
+    await page.goto(app.url());
+    const failed = watchFailedRequests(page, {
+      urlFilter: '/status/',
+      ignore: () => {
+        throw new Error('bad filter');
+      },
+    });
+    await page.evaluate(() => fetch('/status/500'));
+    await expect.poll(() => failed.entries.length).toBe(1);
+    failed.clear();
+    expect(await failed.flush()).toEqual([]);
+  });
+
   test('watchGraphQLErrors records a failing response whose body cannot be read', async ({ page, app }) => {
     await page.goto(app.url());
     // A proxy error page sent with a JSON content type.

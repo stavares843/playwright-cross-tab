@@ -215,6 +215,7 @@ function createWatcher<E extends ErrorEntry>(
     clear() {
       entries.length = 0;
       unreadable.length = 0;
+      callbackErrors.length = 0;
     },
     stop() {
       stopped = true;
