@@ -163,7 +163,12 @@ test.describe('watchers', () => {
     await page.evaluate(() => fetch('/status/404'));
     await failed.expectNone();
     failed.stop();
-    await page.evaluate(() => fetch('/status/500'));
+    // A second watcher proves the request happened and its response arrived.
+    const witness = watchFailedRequests(page, { urlFilter: '/status/' });
+    await page.evaluate(() => {
+      fetch('/status/500?delay=200');
+    });
+    expect((await witness.flush()).map((e) => e.status)).toEqual([500]);
     expect(failed.entries).toEqual([]);
   });
 

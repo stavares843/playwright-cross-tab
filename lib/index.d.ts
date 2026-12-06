@@ -179,6 +179,11 @@ export interface RoleChangeOptions<R> extends WriteCheck<R> {
   currentRole: (page: Page) => R | Promise<R>;
   role: R;
 }
+/**
+ * A write attempted after the logout is usually refused with a 401. That counts
+ * as an error like any other: show it (and confirm with `errorsShown`), or
+ * leave it out with `errorOptions`, or the scenario fails.
+ */
 export interface LogoutOptions extends WriteCheck<{ loggedOut: true }> {
   login?: (page: Page) => unknown | Promise<unknown>;
   logout: (page: Page) => unknown | Promise<unknown>;

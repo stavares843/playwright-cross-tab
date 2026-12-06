@@ -134,8 +134,11 @@ Start recording before the action, assert after:
 const errors = watchErrors(tabs.b);          // both watchers in one
 await tabs.b.getByRole('button', { name: 'Save' }).click();
 await errors.expectNone({
-  // Errors are fine if the user can see them.
-  shown: (page) => page.getByRole('alert').isVisible(),
+  // Errors are fine if the user can see them. Wait a little for the alert:
+  // isVisible() does not wait, and the alert may render just after the
+  // failed request settles.
+  shown: (page) =>
+    page.getByRole('alert').waitFor({ timeout: 2000 }).then(() => true, () => false),
 });
 ```
 
@@ -185,11 +188,16 @@ All three accept the same optional write check:
 - `errorsShown(page, entries)`: while `writeInB` runs, failed requests and
   GraphQL errors from tab B are recorded. If any were recorded, this must
   return `true` (the UI displayed them), or the scenario fails and lists them.
-  Without `errorsShown`, any recorded error fails the scenario.
+  Without `errorsShown`, any recorded error fails the scenario. Give it a
+  bounded wait (see the examples) rather than an instant `isVisible()`.
 - `errorOptions`: options for the watchers used during the write, for
   example `{ urlFilter }` to leave out a long-poll.
 - `flush`: `{ quiet, timeout }` passed to `flush()` after `writeInB`, if the
   write's requests need longer to settle than the defaults allow.
+
+Before `writeInB` runs, the scenario waits for the requests tab B made in
+reaction to the change (a refetch on focus or on a storage event) to settle,
+so a late response from those is not counted against the write.
 
 The write check matters. A tab can update its header and still post the old
 workspace id from a form that captured it on mount. The display check passes;
@@ -218,7 +226,8 @@ await contextSwitchPropagates(tabs, {
     await expect(page.getByText('hello')).toBeVisible();
     // Check through the API that it landed in `workspace`, not only on screen.
   },
-  errorsShown: (page) => page.getByRole('alert').isVisible(),
+  errorsShown: (page) =>
+    page.getByRole('alert').waitFor({ timeout: 2000 }).then(() => true, () => false),
 });
 ```
 
@@ -233,6 +242,25 @@ await contextSwitchPropagates(tabs, {
 
 Tab B must look logged in before the logout, otherwise the test proves
 nothing and the scenario says so.
+
+A write attempted after a logout is usually refused with a 401 or an auth
+error. The write check treats that like any other error: the scenario fails
+unless `errorsShown` confirms the UI displayed it. If your app shows the
+refusal (a "session expired" banner, a redirect to the login page), return
+`true` from `errorsShown` when it does. If the refusal is expected and not
+shown, leave it out explicitly:
+
+```js
+await logoutPropagates(tabs, {
+  login,
+  logout,
+  isLoggedOut,
+  async writeInB(page) {
+    // Throw if the write went through.
+  },
+  errorOptions: { http: { ignore: (entry) => entry.status === 401 } },
+});
+```
 
 ### `roleChangePropagates(tabs, options)`
 
@@ -251,7 +279,9 @@ To pin a known bug, either assert the rejection:
 await expect(logoutPropagates(tabs, options)).rejects.toThrow(/still acts as logged in/);
 ```
 
-or mark the test with `test.fail()`, which passes only while the body throws:
+or mark the test with `test.fail()`, which passes only while the body throws.
+It passes on any error, including one from a broken callback, so prefer
+`rejects.toThrow` with the specific message:
 
 ```js
 test.fail('logout does not reach other tabs yet', async ({ tabs }) => {
@@ -272,10 +302,11 @@ picks its behaviour:
 | `focus-only` | focus only | yes |
 | `buggy` | no | no |
 | `stale-write` | on screen, but the note form keeps the workspace and role it first rendered with | no |
+| `stale-logout` | on screen, but logout never ends the server session and the note form stays, so a write still goes through | no |
 
 The test suite runs every scenario against each mode: they pass on `fixed`
-and `focus-only` and fail, with a specific message, on `buggy` and
-`stale-write`. Run it by hand with `npm run demo` and open two tabs
+and `focus-only` and fail, with a specific message, on `buggy`,
+`stale-write` and `stale-logout`. Run it by hand with `npm run demo` and open two tabs
 (log in as `sam@example.com` / `password`).
 
 ## Limits

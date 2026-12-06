@@ -59,6 +59,7 @@ function createApp() {
         return send(res, 200, { data: { notes: state.notes[variables.workspace] } });
       case 'AddNote': {
         if (state.role !== 'editor') return fail('Forbidden: viewers cannot add notes');
+        if (!String(variables.text || '').trim()) return fail('Note text is required');
         // The server only accepts writes for the workspace the user is
         // currently in, which the client keeps in the `ws` cookie.
         if (variables.workspace !== cookies.ws) {
@@ -145,6 +146,6 @@ module.exports = { startServer, WORKSPACES };
 if (require.main === module) {
   startServer(Number(process.env.PORT) || 3000).then(({ url }) => {
     console.log(`Demo notes app on ${url}  (log in as sam@example.com / password)`);
-    console.log(`Modes: ${url}/?mode=fixed  ?mode=focus-only  ?mode=buggy  ?mode=stale-write`);
+    console.log(`Modes: ${url}/?mode=fixed  ?mode=focus-only  ?mode=buggy  ?mode=stale-write  ?mode=stale-logout`);
   });
 }

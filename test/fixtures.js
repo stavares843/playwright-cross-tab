@@ -38,8 +38,16 @@ const test = base.extend({
       async currentRole(page) {
         return page.getByTestId('role').textContent();
       },
+      // A bounded wait, not isVisible(): the alert may render a moment after
+      // the failed request settles.
       async errorsShown(page) {
-        return page.getByRole('alert').isVisible();
+        return page
+          .getByRole('alert')
+          .waitFor({ timeout: 1000 })
+          .then(
+            () => true,
+            () => false,
+          );
       },
     });
     await server.close();

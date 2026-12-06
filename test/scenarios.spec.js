@@ -20,6 +20,41 @@ function writeNoteFrom(app) {
   };
 }
 
+/**
+ * Write a note, check it landed, then submit an empty one, which the server
+ * refuses with a GraphQL error that a correct app shows in an alert.
+ */
+function writeNoteThenEmptyFrom(app) {
+  return async (page, workspace) => {
+    await writeNoteFrom(app)(page, workspace);
+    await page.getByLabel('Note').fill('');
+    await page.getByRole('button', { name: 'Add note' }).click();
+  };
+}
+
+/**
+ * After a logout, tab B must not be able to write. Uses the note form if the
+ * page still offers it, and the API otherwise. Throws if the note was saved.
+ */
+function tryToWriteAfterLogout(app) {
+  return async (page) => {
+    const text = `after logout ${Date.now()}`;
+    const add = page.getByRole('button', { name: 'Add note' });
+    if (await add.isVisible()) {
+      await page.getByLabel('Note').fill(text);
+      await Promise.all([page.waitForResponse((r) => r.url().includes('/graphql')), add.click()]);
+    } else {
+      await page.evaluate(
+        (body) => fetch('/graphql', { method: 'POST', headers: { 'content-type': 'application/json' }, body }),
+        JSON.stringify({ operationName: 'AddNote', variables: { workspace: 'personal', text } }),
+      );
+    }
+    if (Object.values(app.state.notes).some((notes) => notes.includes(text))) {
+      throw new Error(`the note "${text}" was saved after the logout`);
+    }
+  };
+}
+
 /** As a viewer, tab B should not be able to write; if it tries, it must say why. */
 async function tryToWriteAsViewer(page) {
   const add = page.getByRole('button', { name: 'Add note' });
@@ -65,6 +100,21 @@ test.describe('contextSwitchPropagates', () => {
     expect(error.message).toMatch(/GraphQL AddNote \(200\).*Stale workspace/);
   });
 
+  test('passes when the write produces an error that the UI shows', async ({ tabs, app }) => {
+    await openBoth(tabs, app, 'fixed');
+    await contextSwitchPropagates(tabs, { ...options(app), writeInB: writeNoteThenEmptyFrom(app) });
+    await expect(tabs.b.getByRole('alert')).toHaveText('Note text is required');
+    expect(app.state.notes.work).toHaveLength(1);
+  });
+
+  test('fails when the write produces an error and errorsShown is not given', async ({ tabs, app }) => {
+    await openBoth(tabs, app, 'fixed');
+    const { errorsShown, ...rest } = options(app);
+    await expect(contextSwitchPropagates(tabs, { ...rest, writeInB: writeNoteThenEmptyFrom(app) })).rejects.toThrow(
+      /tab B produced 1 error\(s\) during the write that the UI did not show:\n  - GraphQL AddNote \(200\).*Note text is required/,
+    );
+  });
+
   test('without writeInB, the stale write goes unnoticed (why the write check exists)', async ({ tabs, app }) => {
     await openBoth(tabs, app, 'stale-write');
     const { writeInB, ...displayOnly } = options(app);
@@ -97,11 +147,30 @@ test.describe('logoutPropagates', () => {
     );
   });
 
-  // test.fail() is the other way to pin an expected failure: the test is
-  // reported as passing only if the body throws.
-  test.fail('test.fail form: buggy mode with a write check', async ({ tabs, app }) => {
-    await tabs.a.goto(app.url('buggy'));
-    await logoutPropagates(tabs, { ...options(app), writeInB: tryToWriteAsViewer });
+  test('passes a write check whose expected 401 is left out with errorOptions', async ({ tabs, app }) => {
+    await tabs.a.goto(app.url('fixed'));
+    await logoutPropagates(tabs, {
+      ...options(app),
+      writeInB: tryToWriteAfterLogout(app),
+      // The refusal is the point of the check, and this app does not show it.
+      errorOptions: { http: { ignore: (entry) => entry.status === 401 } },
+    });
+  });
+
+  test('fails on an expected 401 that the UI does not show, unless it is left out', async ({ tabs, app }) => {
+    await tabs.a.goto(app.url('fixed'));
+    await expect(logoutPropagates(tabs, { ...options(app), writeInB: tryToWriteAfterLogout(app) })).rejects.toThrow(
+      /logoutPropagates: tab B produced 1 error\(s\) during the write that the UI did not show:\n  - POST .*\/graphql: HTTP 401/,
+    );
+  });
+
+  test('fails when tab B shows the logout but a write still goes through', async ({ tabs, app }) => {
+    await tabs.a.goto(app.url('stale-logout'));
+    await expect(
+      logoutPropagates(tabs, { ...options(app), writeInB: tryToWriteAfterLogout(app), errorsShown: app.errorsShown }),
+    ).rejects.toThrow(
+      /^logoutPropagates: the write check in tab B failed after the logout: the note "after logout \d+" was saved after the logout$/,
+    );
   });
 });
 
@@ -124,6 +193,18 @@ test.describe('roleChangePropagates', () => {
   test('passes when the app only refetches on focus', async ({ tabs, app }) => {
     await openBoth(tabs, app, 'focus-only');
     await roleChangePropagates(tabs, options(app));
+  });
+
+  test('passes a write check that runs: back to editor, tab B can write again', async ({ tabs, app }) => {
+    app.state.role = 'viewer';
+    await openBoth(tabs, app, 'fixed');
+    await expect(tabs.b.getByRole('button', { name: 'Add note' })).toBeHidden();
+    await roleChangePropagates(tabs, {
+      ...options(app),
+      role: 'editor',
+      writeInB: (page) => writeNoteFrom(app)(page, 'personal'),
+    });
+    expect(app.state.notes.personal).toHaveLength(1);
   });
 
   test('fails when tab B keeps the old role', async ({ tabs, app }) => {

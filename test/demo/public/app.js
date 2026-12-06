@@ -4,9 +4,11 @@
 //   buggy       never listens to other tabs; ignores errors
 //   stale-write follows other tabs on screen, but the note form keeps the
 //               workspace and role it had when it first rendered; ignores errors
+//   stale-logout logs out on screen only: the server session stays valid and
+//               the note form stays on the page, so a write still goes through
 (function () {
   const mode = new URLSearchParams(location.search).get('mode') || 'fixed';
-  const listensToStorage = mode === 'fixed' || mode === 'stale-write';
+  const listensToStorage = mode === 'fixed' || mode === 'stale-write' || mode === 'stale-logout';
   const refetchesOnFocus = mode !== 'buggy';
   const showsErrors = mode === 'fixed' || mode === 'focus-only';
 
@@ -43,6 +45,10 @@
 
   async function sync() {
     state.workspace = readWorkspace();
+    if (mode === 'stale-logout' && localStorage.getItem('loggedOut')) {
+      state.me = null;
+      return render();
+    }
     const res = await fetch('/api/me');
     state.me = res.ok ? await res.json() : null;
     if (state.me) {
@@ -58,14 +64,15 @@
   function render() {
     const root = document.getElementById('app');
     if (!state.me) {
-      form = null;
+      if (mode !== 'stale-logout') form = null;
       root.innerHTML = `
         <h1>Notes</h1>
         <form id="login">
           <label>Email <input id="email" type="email" /></label>
           <label>Password <input id="password" type="password" /></label>
           <button type="submit">Log in</button>
-        </form>`;
+        </form>
+        ${form && form.role === 'editor' ? noteForm() : ''}`;
       return;
     }
     if (!form || mode !== 'stale-write') form = { workspace: state.workspace, role: state.me.role };
@@ -86,11 +93,11 @@
       </header>
       ${state.error ? `<div role="alert">${escape(state.error)}</div>` : ''}
       <ul data-testid="notes">${state.notes.map((n) => `<li>${escape(n)}</li>`).join('')}</ul>
-      ${
-        form.role === 'editor'
-          ? `<form id="add"><input id="note" aria-label="Note" /><button type="submit">Add note</button></form>`
-          : ''
-      }`;
+      ${form.role === 'editor' ? noteForm() : ''}`;
+  }
+
+  function noteForm() {
+    return `<form id="add"><input id="note" aria-label="Note" /><button type="submit">Add note</button></form>`;
   }
 
   document.addEventListener('submit', async (event) => {
@@ -106,6 +113,7 @@
         }),
       });
       if (!res.ok) return report(new Error('Wrong email or password'));
+      localStorage.removeItem('loggedOut');
       return sync();
     }
     if (event.target.id === 'add') {
@@ -134,7 +142,8 @@
         report(error);
       }
     } else if (id === 'logout') {
-      await fetch('/api/logout', { method: 'POST' });
+      if (mode === 'stale-logout') localStorage.setItem('loggedOut', '1');
+      else await fetch('/api/logout', { method: 'POST' });
       localStorage.setItem('authVersion', String(Date.now()));
       state.me = null;
       render();
