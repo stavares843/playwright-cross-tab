@@ -40,7 +40,7 @@
     "url": "git+https://github.com/stavares843/playwright-cross-tab.git"
   },
   "engines": {
-    "node": ">=18.18"
+    "node": ">=20"
   },
   "scripts": {
     "test": "playwright test",
@@ -50,6 +50,6 @@
     "@playwright/test": ">=1.40.0"
   },
   "devDependencies": {
-    "@playwright/test": "^1.57.0"
+    "@playwright/test": "^1.65.0"
   }
 }

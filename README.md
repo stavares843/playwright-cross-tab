@@ -49,7 +49,10 @@ contextSwitchPropagates: tab A changed context to 'work' but tab B still reports
 npm install --save-dev playwright-cross-tab
 ```
 
-`@playwright/test` is a peer dependency (1.40 or later). Node 18.18 or later.
+`@playwright/test` is a peer dependency (1.40 or later). The test suite runs
+against 1.65 on Node 20, 22 and 24; older Playwright versions in the peer
+range are expected to work but are not tested. Node 20 or later (Playwright
+1.65 itself requires Node 20).
 
 ## The `tabs` fixture
 
