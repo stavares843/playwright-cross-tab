@@ -1,31 +1,27 @@
 import type { EventEmitter } from 'node:events';
 import type { Page } from '@playwright/test';
-import { test, expect, openBoth } from './fixtures';
-import { contextSwitchPropagates, roleChangePropagates, logoutPropagates, expectEventually } from '../dist';
-
-// Short timeouts: the demo app answers in milliseconds, and the expected
-// failures below have to wait out the full timeout before they report.
-const timeout = 1500;
-
-/** Write a note from tab B and check that it landed in `workspace`. */
-function writeNoteFrom(app: any) {
-  return async (page: any, workspace: any) => {
-    const text = `from tab B ${Date.now()}`;
-    await page.getByLabel('Note').fill(text);
-    await page.getByRole('button', { name: 'Add note' }).click();
-    await expectEventually(page, () => app.state.notes[workspace].includes(text), {
-      timeout,
-      message: `note was not saved in "${workspace}" (personal: ${JSON.stringify(app.state.notes.personal)})`,
-    });
-  };
-}
+import type { Tabs } from '../dist';
+import type { App } from './fixtures';
+import {
+  test,
+  expect,
+  openBoth,
+  timeout,
+  writeNoteFrom,
+  switchOptions,
+  roleOptions,
+  logoutOptions,
+  captureWarnings,
+  postGraphQL,
+} from './fixtures';
+import { contextSwitchPropagates, roleChangePropagates, logoutPropagates } from '../dist';
 
 /**
  * Write a note, check it landed, then submit an empty one, which the server
  * refuses with a GraphQL error that a correct app shows in an alert.
  */
-function writeNoteThenEmptyFrom(app: any) {
-  return async (page: any, workspace: any) => {
+function writeNoteThenEmptyFrom(app: App) {
+  return async (page: Page, workspace: string) => {
     await writeNoteFrom(app)(page, workspace);
     await page.getByLabel('Note').fill('');
     await page.getByRole('button', { name: 'Add note' }).click();
@@ -36,42 +32,24 @@ function writeNoteThenEmptyFrom(app: any) {
  * After a logout, tab B must not be able to write. Uses the note form if the
  * page still offers it, and the API otherwise. Throws if the note was saved.
  */
-function tryToWriteAfterLogout(app: any) {
-  return async (page: any) => {
+function tryToWriteAfterLogout(app: App) {
+  return async (page: Page) => {
     const text = `after logout ${Date.now()}`;
     const add = page.getByRole('button', { name: 'Add note' });
     if (await add.isVisible()) {
       await page.getByLabel('Note').fill(text);
-      await Promise.all([page.waitForResponse((r: any) => r.url().includes('/graphql')), add.click()]);
+      await Promise.all([page.waitForResponse((r) => r.url().includes('/graphql')), add.click()]);
     } else {
-      await page.evaluate(
-        (body: any) => fetch('/graphql', { method: 'POST', headers: { 'content-type': 'application/json' }, body }),
-        JSON.stringify({ operationName: 'AddNote', variables: { workspace: 'personal', text } }),
-      );
+      await postGraphQL(page, 'AddNote', { workspace: 'personal', text });
     }
-    if (Object.values(app.state.notes).some((notes: any) => notes.includes(text))) {
+    if (Object.values(app.state.notes).some((notes) => notes.includes(text))) {
       throw new Error(`the note "${text}" was saved after the logout`);
     }
   };
 }
 
-/** As a viewer, tab B should not be able to write; if it tries, it must say why. */
-async function tryToWriteAsViewer(page: any) {
-  const add = page.getByRole('button', { name: 'Add note' });
-  if (!(await add.isVisible())) return;
-  await page.getByLabel('Note').fill('should be refused');
-  await add.click();
-}
-
 test.describe('contextSwitchPropagates', () => {
-  const options = (app: any) => ({
-    switchTo: app.switchTo,
-    currentContext: app.currentWorkspace,
-    target: 'work',
-    writeInB: writeNoteFrom(app),
-    errorsShown: app.errorsShown,
-    timeout,
-  });
+  const options = switchOptions;
 
   test('passes when the app listens to storage events and focus', async ({ tabs, app }) => {
     await openBoth(tabs, app, 'fixed');
@@ -118,7 +96,7 @@ test.describe('contextSwitchPropagates', () => {
   test('the flush option reaches the wait after the write', async ({ tabs, app }) => {
     await openBoth(tabs, app, 'fixed');
     // A request the write sets off 600 ms later, past the default quiet period.
-    const writeInB = async (page: any, workspace: any) => {
+    const writeInB = async (page: Page, workspace: string) => {
       await writeNoteFrom(app)(page, workspace);
       await page.evaluate(() => {
         setTimeout(() => fetch('/status/500'), 600);
@@ -186,14 +164,7 @@ test.describe('contextSwitchPropagates', () => {
   test('the wait for tab B\'s refetches gives up after 2000 ms by default', async ({ tabs, app }) => {
     await openBoth(tabs, app, 'fixed');
     await tabs.b.evaluate(() => setInterval(() => fetch('/status/200?poll'), 200));
-    const warnings: any[] = [];
-    const warn = console.warn;
-    console.warn = (message) => warnings.push(String(message));
-    try {
-      await contextSwitchPropagates(tabs, options(app));
-    } finally {
-      console.warn = warn;
-    }
+    const warnings = await captureWarnings(() => contextSwitchPropagates(tabs, options(app)));
     expect(warnings.some((w) => /flush\(\) gave up after 2000ms/.test(w))).toBe(true);
     expect(warnings.some((w) => /flush\(\) gave up after 5000ms/.test(w))).toBe(true);
   });
@@ -202,9 +173,9 @@ test.describe('contextSwitchPropagates', () => {
    * Makes tab B's Notes refetches answer with a GraphQL error until the write
    * starts, and returns options whose writeInB marks that start.
    */
-  async function failRefetchesInB(tabs: any, app: any) {
+  async function failRefetchesInB(tabs: Tabs, app: App) {
     let writing = false;
-    await tabs.b.route('**/graphql', (route: any) => {
+    await tabs.b.route('**/graphql', (route) => {
       if (!writing && route.request().postDataJSON().operationName === 'Notes') {
         return route.fulfill({
           status: 200,
@@ -217,7 +188,7 @@ test.describe('contextSwitchPropagates', () => {
     const write = writeNoteFrom(app);
     return {
       ...options(app),
-      writeInB: async (page: any, workspace: any) => {
+      writeInB: async (page: Page, workspace: string) => {
         writing = true;
         await write(page, workspace);
       },
@@ -266,12 +237,7 @@ test.describe('contextSwitchPropagates', () => {
 });
 
 test.describe('logoutPropagates', () => {
-  const options = (app: any) => ({
-    login: app.login,
-    logout: app.logout,
-    isLoggedOut: app.isLoggedOut,
-    timeout,
-  });
+  const options = logoutOptions;
 
   test('passes when the app listens to storage events and focus', async ({ tabs, app }) => {
     await tabs.a.goto(app.url('fixed'));
@@ -296,7 +262,7 @@ test.describe('logoutPropagates', () => {
       ...options(app),
       writeInB: tryToWriteAfterLogout(app),
       // The refusal is the point of the check, and this app does not show it.
-      errorOptions: { http: { ignore: (entry: any) => entry.status === 401 } },
+      errorOptions: { http: { ignore: (entry) => entry.kind === 'http' && entry.status === 401 } },
     });
   });
 
@@ -323,14 +289,7 @@ test.describe('logoutPropagates', () => {
 });
 
 test.describe('roleChangePropagates', () => {
-  const options = (app: any) => ({
-    changeRole: app.changeRole,
-    currentRole: app.currentRole,
-    role: 'viewer',
-    writeInB: tryToWriteAsViewer,
-    errorsShown: app.errorsShown,
-    timeout,
-  });
+  const options = roleOptions;
 
   test('passes when the app refetches the user on storage events and focus', async ({ tabs, app }) => {
     await openBoth(tabs, app, 'fixed');
@@ -373,24 +332,6 @@ test.describe('roleChangePropagates', () => {
 // The broadcast modes neither listen to storage events nor refetch on focus,
 // so the only way a change reaches tab B is the BroadcastChannel.
 test.describe('BroadcastChannel', () => {
-  const switchOptions = (app: any) => ({
-    switchTo: app.switchTo,
-    currentContext: app.currentWorkspace,
-    target: 'work',
-    writeInB: writeNoteFrom(app),
-    errorsShown: app.errorsShown,
-    timeout,
-  });
-  const roleOptions = (app: any) => ({
-    changeRole: app.changeRole,
-    currentRole: app.currentRole,
-    role: 'viewer',
-    writeInB: tryToWriteAsViewer,
-    errorsShown: app.errorsShown,
-    timeout,
-  });
-  const logoutOptions = (app: any) => ({ login: app.login, logout: app.logout, isLoggedOut: app.isLoggedOut, timeout });
-
   test('all three scenarios pass when every change is posted on the channel', async ({ tabs, app }) => {
     await openBoth(tabs, app, 'broadcast');
     await contextSwitchPropagates(tabs, switchOptions(app));
@@ -455,7 +396,7 @@ test.describe('argument checks', () => {
 
   test('a read of tab B that keeps failing is reported as such, with its cause @deadline', async ({ tabs, app }) => {
     await openBoth(tabs, app, 'fixed');
-    const currentContext = async (page: any) => {
+    const currentContext = async (page: Page) => {
       if (page === tabs.b && (await page.getByTestId('workspace').textContent()) === 'work') {
         throw new Error('the workspace badge is detached');
       }
@@ -473,11 +414,11 @@ test.describe('argument checks', () => {
     let switched = 0;
     // B answers 'personal' until 300 ms before the deadline, then hangs, like
     // a locator wait that outlives the time left.
-    const currentContext = async (page: any) => {
-      if (page === tabs.b && switched && Date.now() > switched + timeout - 300) return new Promise(() => {});
+    const currentContext = async (page: Page) => {
+      if (page === tabs.b && switched && Date.now() > switched + timeout - 300) return new Promise<string>(() => {});
       return app.currentWorkspace(page);
     };
-    const switchTo = async (page: any, target: any) => {
+    const switchTo = async (page: Page, target: string) => {
       await app.switchTo(page, target);
       switched = Date.now();
     };
@@ -489,11 +430,11 @@ test.describe('argument checks', () => {
   test('a read of tab B that never comes back is reported as a read failure @deadline', async ({ tabs, app }) => {
     await openBoth(tabs, app, 'buggy');
     let switched = false;
-    const currentContext = async (page: any) => {
-      if (page === tabs.b && switched) return new Promise(() => {});
+    const currentContext = async (page: Page) => {
+      if (page === tabs.b && switched) return new Promise<string>(() => {});
       return app.currentWorkspace(page);
     };
-    const switchTo = async (page: any, target: any) => {
+    const switchTo = async (page: Page, target: string) => {
       await app.switchTo(page, target);
       switched = true;
     };

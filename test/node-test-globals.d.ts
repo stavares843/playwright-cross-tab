@@ -29,6 +29,6 @@ declare module 'node:events' {
 
 // What the specs leave on the page's window to read back.
 interface Window {
-  seen?: any;
-  clicks?: any;
+  seen?: string[];
+  clicks?: number;
 }

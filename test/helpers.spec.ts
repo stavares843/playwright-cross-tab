@@ -1,9 +1,11 @@
 import { EventEmitter } from 'node:events';
 import type { Page } from '@playwright/test';
 import { test as playwrightTest } from '@playwright/test';
-import { test, expect } from './fixtures';
+import { test, expect, captureWarnings, expectNoUnhandled, postGraphQL, statusesOf } from './fixtures';
 import { withTabs, focus, expectEventually, watchFailedRequests, watchGraphQLErrors, watchWebSockets, watchErrors } from '../dist';
-import type { EventuallyAttempt, WebSocketFrameEntry, WebSocketSocketErrorEntry } from '../dist';
+import type { EventuallyAttempt, WebSocketErrorEntry, WebSocketFrameEntry, WebSocketSocketErrorEntry } from '../dist';
+
+const closeCodesOf = (entries: WebSocketErrorEntry[]) => entries.map((entry) => (entry.event === 'close' ? entry.code : undefined));
 
 test.describe('tabs fixture', () => {
   test('a and b are two pages in one context and share storage and cookies', async ({ tabs, app, page }) => {
@@ -32,9 +34,10 @@ test.describe('tabs fixture', () => {
     for (const page of [tabs.a, tabs.b]) {
       await page.goto(app.url());
       await page.evaluate(() => {
-        window.seen = [];
-        document.addEventListener('visibilitychange', () => window.seen.push('visibilitychange'));
-        window.addEventListener('focus', () => window.seen.push('focus'));
+        const seen: string[] = [];
+        window.seen = seen;
+        document.addEventListener('visibilitychange', () => seen.push('visibilitychange'));
+        window.addEventListener('focus', () => seen.push('focus'));
       });
     }
     await tabs.focus(tabs.b);
@@ -64,11 +67,11 @@ test.describe('focus() while tab B navigates', () => {
 
   test('retries once after the context is destroyed, and treats a second navigation as success', async () => {
     const destroyed = new Error('page.evaluate: Execution context was destroyed, most likely because of a navigation');
-    const calls: any[] = [];
+    const calls: string[] = [];
     // Only what focus() calls.
     const fakePage = (failures: number) => ({
       bringToFront: async () => calls.push('bringToFront'),
-      waitForLoadState: async (state: any) => calls.push(state),
+      waitForLoadState: async (state: string) => calls.push(state),
       evaluate: async () => {
         calls.push('evaluate');
         if (failures-- > 0) throw destroyed;
@@ -162,9 +165,9 @@ test.describe('expectEventually', () => {
   });
 
   test('aborts the signal of an attempt that runs out of time, so the callback can stop', async ({ page }) => {
-    const signals: any[] = [];
+    const signals: AbortSignal[] = [];
     let stopped = false;
-    const fn = async (p: any, { signal }: EventuallyAttempt) => {
+    const fn = async (p: Page, { signal }: EventuallyAttempt) => {
       signals.push(signal);
       if (signals.length === 1) throw new Error('not yet');
       // A slow attempt that checks its signal, as a polling helper would.
@@ -187,7 +190,7 @@ test.describe('expectEventually', () => {
     // 60 ms attempts at 0, 160, 320, 480 and 640 ms: the fifth would have 40 ms left and replace the
     // real failure with "still running", so it is not started.
     const started = Date.now();
-    const starts: any[] = [];
+    const starts: number[] = [];
     const fn = async () => {
       starts.push(Date.now() - started);
       await new Promise((resolve) => setTimeout(resolve, 60));
@@ -201,7 +204,7 @@ test.describe('expectEventually', () => {
   test('passes the time left to the callback, so an abandoned attempt can stop acting on the page', async ({ page }) => {
     await page.setContent('<p>no button yet</p>');
     await page.evaluate(() => (window.clicks = 0));
-    const given: any[] = [];
+    const given: number[] = [];
     await expect(
       expectEventually(
         page,
@@ -220,7 +223,7 @@ test.describe('expectEventually', () => {
     await page.evaluate(() => {
       const button = document.createElement('button');
       button.id = 'late';
-      button.onclick = () => window.clicks++;
+      button.onclick = () => (window.clicks = (window.clicks ?? 0) + 1);
       document.body.append(button);
     });
     await page.waitForTimeout(300);
@@ -228,7 +231,7 @@ test.describe('expectEventually', () => {
   });
 
   test('timeout: 0 passes a timeout of 0 to the callback, no limit for Playwright', async ({ page }) => {
-    let given;
+    let given: number | undefined;
     await expectEventually(page, (p, { timeout }) => {
       given = timeout;
     }, { timeout: 0 });
@@ -236,17 +239,11 @@ test.describe('expectEventually', () => {
   });
 
   test('an abandoned attempt that rejects later is not an unhandled rejection', async ({ page }) => {
-    const unhandled: any[] = [];
-    const onUnhandled = (reason: any) => unhandled.push(reason);
-    process.on('unhandledRejection', onUnhandled);
-    try {
+    await expectNoUnhandled(async () => {
       const late = () => new Promise((_, reject) => setTimeout(() => reject(new Error('late')), 200));
       await expect(expectEventually(page, late, { timeout: 100 })).rejects.toThrow(/still running/);
       await new Promise((resolve) => setTimeout(resolve, 300));
-    } finally {
-      process.off('unhandledRejection', onUnhandled);
-    }
-    expect(unhandled).toEqual([]);
+    });
   });
 
   test('a slow last attempt still reports the failure before it', async ({ page }) => {
@@ -268,7 +265,7 @@ test.describe('watchers', () => {
       await fetch('/status/503');
     });
     const entries = await failed.flush();
-    expect(entries.map((e: any) => e.status)).toEqual([404, 503]);
+    expect(statusesOf(entries)).toEqual([404, 503]);
     await expect(failed.expectNone()).rejects.toThrow(/2 error\(s\) recorded that the UI did not show[\s\S]*HTTP 503/);
 
     failed.clear();
@@ -277,7 +274,7 @@ test.describe('watchers', () => {
 
   test('watchFailedRequests ignore option and stop()', async ({ page, app }) => {
     await page.goto(app.url());
-    const failed = watchFailedRequests(page, { urlFilter: '/status/', ignore: (e: any) => e.status === 404 });
+    const failed = watchFailedRequests(page, { urlFilter: '/status/', ignore: (e) => e.kind === 'http' && e.status === 404 });
     await page.evaluate(() => fetch('/status/404'));
     await failed.expectNone();
     failed.stop();
@@ -286,7 +283,7 @@ test.describe('watchers', () => {
     await page.evaluate(() => {
       fetch('/status/500?delay=200');
     });
-    expect((await witness.flush()).map((e: any) => e.status)).toEqual([500]);
+    expect(statusesOf(await witness.flush())).toEqual([500]);
     expect(failed.entries).toEqual([]);
   });
 
@@ -297,7 +294,7 @@ test.describe('watchers', () => {
     await page.evaluate(() => {
       setTimeout(() => fetch('/status/500'), 100);
     });
-    expect((await failed.flush()).map((e: any) => e.status)).toEqual([500]);
+    expect(statusesOf(await failed.flush())).toEqual([500]);
   });
 
   test('flush() waits for a slow request that evaluate did not await', async ({ page, app }) => {
@@ -307,7 +304,7 @@ test.describe('watchers', () => {
       fetch('/status/503?delay=800');
     });
     const started = Date.now();
-    expect((await failed.flush()).map((e: any) => e.status)).toEqual([503]);
+    expect(statusesOf(await failed.flush())).toEqual([503]);
     expect(Date.now() - started).toBeGreaterThanOrEqual(600);
   });
 
@@ -318,7 +315,7 @@ test.describe('watchers', () => {
       setTimeout(() => fetch('/status/500'), 500);
     });
     expect(await failed.flush({ quiet: 100 })).toEqual([]);
-    expect((await failed.flush({ quiet: 800 })).map((e: any) => e.status)).toEqual([500]);
+    expect(statusesOf(await failed.flush({ quiet: 800 }))).toEqual([500]);
   });
 
   test('flush() does not wait for requests outside urlFilter, and stops at its timeout', async ({ page, app }) => {
@@ -376,7 +373,7 @@ test.describe('watchers', () => {
       fetch('/status/200?delay=400').then(() => setTimeout(() => fetch('/status/500'), 150));
     });
     const entries = await failed.flush();
-    expect(entries.map((e: any) => e.status)).toEqual([500]);
+    expect(statusesOf(entries)).toEqual([500]);
   });
 
   test('flush() counts the end of a response body read as activity', async () => {
@@ -388,7 +385,7 @@ test.describe('watchers', () => {
       resourceType: () => 'fetch',
       postDataJSON: () => ({ operationName: 'Op' }),
     });
-    const respond = (req: any, json: any) => {
+    const respond = (req: ReturnType<typeof request>, json: () => Promise<unknown>) => {
       page.emit('request', req);
       page.emit('response', {
         url: () => '/graphql',
@@ -400,7 +397,7 @@ test.describe('watchers', () => {
       page.emit('requestfinished', req);
     };
     const gql = watchGraphQLErrors(page as unknown as Page);
-    let finishBody: any;
+    let finishBody: (body: unknown) => void = () => {};
     respond(request(), () => new Promise((resolve) => (finishBody = resolve)));
     const flushed = gql.flush();
     // The body is read 400 ms later, and a chained request follows 150 ms after that.
@@ -433,7 +430,7 @@ test.describe('watchers', () => {
     const started = Date.now();
     const entries = await failed.flush({ ignore: '/poll', onFlushTimeout: 'throw' });
     expect(Date.now() - started).toBeLessThan(1500);
-    expect(entries.map((e: any) => e.status)).toEqual([500]);
+    expect(statusesOf(entries)).toEqual([500]);
 
     // A predicate works too.
     await failed.flush({ ignore: (url) => new URL(url).pathname === '/poll', onFlushTimeout: 'throw' });
@@ -456,14 +453,7 @@ test.describe('watchers', () => {
     await page.evaluate(() => {
       fetch('/poll');
     });
-    const warnings: any[] = [];
-    const warn = console.warn;
-    console.warn = (message) => warnings.push(message);
-    try {
-      await errors.flush({ timeout: 500 });
-    } finally {
-      console.warn = warn;
-    }
+    const warnings = await captureWarnings(() => errors.flush({ timeout: 500 }));
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toMatch(/^watchErrors: flush\(\) gave up after 500ms with 1 request\(s\) still pending/);
     expect(warnings[0]).toContain(`${app.origin}/poll`);
@@ -484,28 +474,14 @@ test.describe('watchers', () => {
 
   test('watchGraphQLErrors records errors arrays on HTTP 200', async ({ page, app }) => {
     await page.goto(app.url());
-    const gql = watchGraphQLErrors(page as unknown as Page);
-    await page.evaluate(() =>
-      fetch('/graphql', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ operationName: 'Nope', variables: {} }),
-      }),
-    );
+    const gql = watchGraphQLErrors(page);
+    await postGraphQL(page, 'Nope');
     // Not logged in: that is an HTTP 401 with no errors array, so only the
     // failed-request watcher would see it.
     expect(await gql.flush()).toEqual([]);
 
-    await page.context().request.post(`${app.origin}/api/login`, {
-      data: { email: 'sam@example.com', password: 'password' },
-    });
-    await page.evaluate(() =>
-      fetch('/graphql', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ operationName: 'Nope', variables: {} }),
-      }),
-    );
+    await app.loginViaApi(page);
+    await postGraphQL(page, 'Nope');
     const [entry] = await gql.flush();
     expect(entry).toMatchObject({ kind: 'graphql', status: 200, operationName: 'Nope' });
     expect(entry.errors[0].message).toBe('Unknown operation Nope');
@@ -516,25 +492,19 @@ test.describe('watchers', () => {
     await page.route('**/graphql', (route) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ errors: [{ message: 'boom' }] }) }),
     );
-    const unhandled: any[] = [];
-    const onUnhandled = (reason: any) => unhandled.push(reason);
-    process.on('unhandledRejection', onUnhandled);
-    try {
+    await expectNoUnhandled(async () => {
       const gql = watchGraphQLErrors(page, {
         ignore: () => {
           throw new Error('bad filter');
         },
       });
-      await page.evaluate(() => fetch('/graphql', { method: 'POST', body: '{}' }));
+      await postGraphQL(page);
       await expect(gql.flush()).rejects.toThrow(/watchGraphQLErrors: the ignore callback threw on .*graphql.*: bad filter\. The entry was kept\./);
       // Reported once; the entry itself was not dropped.
       expect(gql.entries.map((e) => e.errors[0].message)).toEqual(['boom']);
       expect(await gql.flush()).toHaveLength(1);
       await new Promise((resolve) => setTimeout(resolve, 100));
-    } finally {
-      process.off('unhandledRejection', onUnhandled);
-    }
-    expect(unhandled).toEqual([]);
+    });
   });
 
   test('a throwing ignore in watchFailedRequests is reported through watchErrors().flush()', async ({ page, app }) => {
@@ -550,7 +520,7 @@ test.describe('watchers', () => {
     });
     await page.evaluate(() => fetch('/status/500'));
     await expect(errors.flush()).rejects.toThrow(/watchFailedRequests: the ignore callback threw on .*HTTP 500: bad http filter/);
-    expect(errors.entries.map((e: any) => e.status)).toEqual([500]);
+    expect(statusesOf(errors.entries)).toEqual([500]);
   });
 
   test('clear() also forgets a throw from the ignore callback', async ({ page, app }) => {
@@ -573,10 +543,8 @@ test.describe('watchers', () => {
     await page.route('**/graphql', (route) =>
       route.fulfill({ status: 502, contentType: 'application/json', body: '<html>Bad gateway</html>' }),
     );
-    const gql = watchGraphQLErrors(page as unknown as Page);
-    await page.evaluate(() =>
-      fetch('/graphql', { method: 'POST', body: JSON.stringify({ operationName: 'Notes' }) }).catch(() => {}),
-    );
+    const gql = watchGraphQLErrors(page);
+    await postGraphQL(page, 'Notes');
     const [entry] = await gql.flush();
     expect(entry).toMatchObject({ kind: 'graphql', status: 502, operationName: 'Notes', bodyUnavailable: true });
     expect(entry.errors[0].message).toMatch(/^body unavailable: /);
@@ -588,17 +556,15 @@ test.describe('watchers', () => {
     await page.route('**/graphql', (route) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: 'not json' }),
     );
-    const gql = watchGraphQLErrors(page as unknown as Page);
-    await page.evaluate(() =>
-      fetch('/graphql', { method: 'POST', body: JSON.stringify({ operationName: 'Notes' }) }).catch(() => {}),
-    );
+    const gql = watchGraphQLErrors(page);
+    await postGraphQL(page, 'Notes');
     expect(await gql.flush()).toEqual([]);
     expect(gql.unreadable).toEqual([expect.objectContaining({ status: 200, operationName: 'Notes', bodyUnavailable: true })]);
 
     await page.route('**/graphql', (route) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: '{"errors":[{"message":"Boom"}]}' }),
     );
-    await page.evaluate(() => fetch('/graphql', { method: 'POST', body: '{}' }));
+    await postGraphQL(page);
     await expect(gql.expectNone()).rejects.toThrow(/Boom[\s\S]*Also 1 GraphQL response\(s\) with an unreadable body/);
   });
 
@@ -614,31 +580,27 @@ test.describe('watchers', () => {
   });
 
   test('watchErrors applies a top-level urlFilter to both watchers', async ({ page, app }) => {
-    await page.context().request.post(`${app.origin}/api/login`, {
-      data: { email: 'sam@example.com', password: 'password' },
-    });
+    await app.loginViaApi(page);
     await page.goto(app.url());
     const errors = watchErrors(page, { urlFilter: (url) => !url.includes('/status/404') });
     await page.evaluate(async () => {
       await fetch('/status/404');
       await fetch('/status/500');
-      await fetch('/graphql', { method: 'POST', body: JSON.stringify({ operationName: 'Nope' }) });
     });
-    expect((await errors.flush()).map((e: any) => e.status)).toEqual([500, 200]);
+    await postGraphQL(page, 'Nope');
+    expect(statusesOf(await errors.flush())).toEqual([500, 200]);
 
     const graphqlOnly = watchErrors(page, { urlFilter: '/status/' });
-    await page.evaluate(() => fetch('/graphql', { method: 'POST', body: JSON.stringify({ operationName: 'Nope' }) }));
+    await postGraphQL(page, 'Nope');
     expect(await graphqlOnly.flush()).toEqual([]);
   });
 
   test('watchErrors lists a failing GraphQL request once', async ({ page, app }) => {
-    await page.context().request.post(`${app.origin}/api/login`, {
-      data: { email: 'sam@example.com', password: 'password' },
-    });
+    await app.loginViaApi(page);
     await page.goto(app.url());
     const errors = watchErrors(page);
     const failed = watchFailedRequests(page, { urlFilter: 'graphql' });
-    await page.evaluate(() => fetch('/graphql', { method: 'POST', body: JSON.stringify({ operationName: 'Explode' }) }));
+    await postGraphQL(page, 'Explode');
     expect(await failed.flush()).toEqual([expect.objectContaining({ kind: 'http', status: 500 })]);
     expect(await errors.flush()).toEqual([
       expect.objectContaining({ kind: 'graphql', status: 500, operationName: 'Explode' }),
@@ -661,9 +623,9 @@ test.describe('watchers', () => {
 });
 
 /** Opens a WebSocket to `path` on the page's origin and resolves when it closes. */
-function openSocket(page: any, path: any) {
+function openSocket(page: Page, path: string) {
   return page.evaluate(
-    (p: any) =>
+    (p) =>
       new Promise<void>((resolve) => {
         const socket = new WebSocket(`ws://${location.host}${p}`);
         socket.addEventListener('close', () => resolve());
@@ -694,7 +656,7 @@ test.describe('watchWebSockets', () => {
     await Promise.all([lenient.ready, noCodes.ready]);
     await openSocket(page, '/ws?close=4001');
     await openSocket(page, '/ws?close=4002');
-    expect((await lenient.flush()).map((e: any) => e.code)).toEqual([4002]);
+    expect(closeCodesOf(await lenient.flush())).toEqual([4002]);
     expect(await noCodes.flush()).toEqual([]);
   });
 
@@ -744,14 +706,14 @@ test.describe('watchWebSockets', () => {
   test('urlFilter, ignore and stop()', async ({ page, app }) => {
     await page.goto(app.url());
     const filtered = watchWebSockets(page, { urlFilter: 'close=4001' });
-    const ignoring = watchWebSockets(page, { ignore: (entry: any) => entry.code === 4001 });
+    const ignoring = watchWebSockets(page, { ignore: (entry) => entry.event === 'close' && entry.code === 4001 });
     const stopped = watchWebSockets(page);
     await Promise.all([filtered.ready, ignoring.ready, stopped.ready]);
     stopped.stop();
     await openSocket(page, '/ws?close=4001');
     await openSocket(page, '/ws?close=4002');
-    expect((await filtered.flush()).map((e: any) => e.code)).toEqual([4001]);
-    expect((await ignoring.flush()).map((e: any) => e.code)).toEqual([4002]);
+    expect(closeCodesOf(await filtered.flush())).toEqual([4001]);
+    expect(closeCodesOf(await ignoring.flush())).toEqual([4002]);
     expect(await stopped.flush()).toEqual([]);
   });
 

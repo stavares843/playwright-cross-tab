@@ -1,14 +1,22 @@
 import type { Page } from '@playwright/test';
-import { test as base, expect } from '../dist';
-import type { Tabs } from '../dist';
+import { test as base, expect, expectEventually } from '../dist';
+import type { ContextSwitchOptions, ErrorEntry, LogoutOptions, RoleChangeOptions, Tabs } from '../dist';
 import { startServer } from './demo/server';
+
+/** The demo server's in-memory state that the specs read and set. */
+export interface DemoState {
+  role: string;
+  notes: Record<string, string[]>;
+}
 
 export interface App {
   origin: string;
   url(mode?: string): string;
-  state: any;
+  state: DemoState;
   close(): Promise<unknown>;
   login(page: Page): Promise<void>;
+  /** Logs in through the API, which sets the session cookie for the page's context. */
+  loginViaApi(page: Page): Promise<void>;
   logout(page: Page): Promise<void>;
   isLoggedOut(page: Page): Promise<boolean>;
   switchTo(page: Page, workspace: string): Promise<void>;
@@ -31,6 +39,11 @@ export const test = base.extend<{ app: App }>({
         await page.locator('#password').fill('password');
         await page.getByRole('button', { name: 'Log in' }).click();
         await expect(page.getByTestId('user')).toBeVisible();
+      },
+      async loginViaApi(page: Page) {
+        await page.context().request.post(`${server.url}/api/login`, {
+          data: { email: 'sam@example.com', password: 'password' },
+        });
       },
       async logout(page: Page) {
         await page.getByRole('button', { name: 'Log out' }).click();
@@ -74,6 +87,97 @@ export async function openBoth(tabs: Tabs, app: App, mode?: string) {
   await app.login(tabs.a);
   await tabs.b.goto(app.url(mode));
   await expect(tabs.b.getByTestId('user')).toBeVisible();
+}
+
+// Short timeouts: the demo app answers in milliseconds, and the expected
+// failures in the specs have to wait out the full timeout before they report.
+export const timeout = 1500;
+
+/** Write a note from tab B and check that it landed in `workspace`. */
+export function writeNoteFrom(app: App) {
+  return async (page: Page, workspace: string) => {
+    const text = `from tab B ${Date.now()}`;
+    await page.getByLabel('Note').fill(text);
+    await page.getByRole('button', { name: 'Add note' }).click();
+    await expectEventually(page, () => app.state.notes[workspace].includes(text), {
+      timeout,
+      message: `note was not saved in "${workspace}" (personal: ${JSON.stringify(app.state.notes.personal)})`,
+    });
+  };
+}
+
+/** As a viewer, tab B should not be able to write; if it tries, it must say why. */
+export async function tryToWriteAsViewer(page: Page) {
+  const add = page.getByRole('button', { name: 'Add note' });
+  if (!(await add.isVisible())) return;
+  await page.getByLabel('Note').fill('should be refused');
+  await add.click();
+}
+
+export const switchOptions = (app: App): ContextSwitchOptions<string> => ({
+  switchTo: app.switchTo,
+  currentContext: app.currentWorkspace,
+  target: 'work',
+  writeInB: writeNoteFrom(app),
+  errorsShown: app.errorsShown,
+  timeout,
+});
+
+export const roleOptions = (app: App): RoleChangeOptions<string> => ({
+  changeRole: app.changeRole,
+  currentRole: app.currentRole,
+  role: 'viewer',
+  writeInB: tryToWriteAsViewer,
+  errorsShown: app.errorsShown,
+  timeout,
+});
+
+export const logoutOptions = (app: App): LogoutOptions => ({
+  login: app.login,
+  logout: app.logout,
+  isLoggedOut: app.isLoggedOut,
+  timeout,
+});
+
+/** Runs fn with console.warn captured; resolves with the warnings. */
+export async function captureWarnings(fn: () => Promise<unknown>): Promise<string[]> {
+  const warnings: string[] = [];
+  const warn = console.warn;
+  console.warn = (message) => warnings.push(String(message));
+  try {
+    await fn();
+  } finally {
+    console.warn = warn;
+  }
+  return warnings;
+}
+
+/** Runs fn and fails if a promise rejection went unhandled meanwhile. */
+export async function expectNoUnhandled(fn: () => Promise<unknown>): Promise<void> {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    await fn();
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+  expect(unhandled).toEqual([]);
+}
+
+/** POSTs a GraphQL operation from the page, as the app would. */
+export function postGraphQL(page: Page, operationName?: string, variables: Record<string, unknown> = {}): Promise<void> {
+  return page.evaluate(
+    async (body) => {
+      await fetch('/graphql', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+    },
+    JSON.stringify(operationName ? { operationName, variables } : {}),
+  );
+}
+
+/** The HTTP status of each entry, for entries that have one. */
+export function statusesOf(entries: ErrorEntry[]): (number | undefined)[] {
+  return entries.map((entry) => ('status' in entry ? entry.status : undefined));
 }
 
 export { expect };
