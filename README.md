@@ -168,13 +168,27 @@ await errors.expectNone({
 Every watcher has `entries`, `flush()`, `clear()`, `stop()` and
 `expectNone({ shown, message, flush })`.
 
-`flush({ quiet, timeout })` waits until no watched request is in flight, every
-response body has been read, and the page has gone `quiet` ms (default 300)
-without starting or finishing a watched request. The quiet period is what
-catches a request sent from a timer, an effect or a debounce after your click
-has already resolved. `timeout` (default 5000 ms) bounds the whole wait; when
-it runs out, `flush()` returns what was recorded so far. Only requests that
-pass the watcher's `urlFilter` are waited for.
+`flush({ quiet, timeout, ignore, includeEventSource, onFlushTimeout })` waits
+until no watched request is in flight, every response body has been read, and
+the page has gone `quiet` ms (default 300) without starting or finishing a
+watched request. The quiet period is what catches a request sent from a timer,
+an effect or a debounce after your click has already resolved. Only requests
+that pass the watcher's `urlFilter` are waited for.
+
+Some requests never finish: a long poll, a streaming response, an
+EventSource. `flush()` does not wait for EventSource streams (resource type
+`eventsource`) unless you pass `includeEventSource: true`. Leave out the rest
+with `ignore` (a URL substring, RegExp or `(url) => boolean`): their errors are
+still recorded, `flush()` just does not wait for them.
+
+`timeout` (default 5000 ms) bounds the whole wait. If it runs out with watched
+requests still in flight, `flush()` logs them with `console.warn` and returns
+what was recorded so far; errors that arrive later are missed. Pass
+`onFlushTimeout: 'throw'` to fail instead:
+
+```js
+await errors.expectNone({ flush: { ignore: '/api/poll', onFlushTimeout: 'throw' } });
+```
 
 ## Scenarios
 
@@ -195,8 +209,9 @@ All three accept the same optional write check:
   bounded wait (see the examples) rather than an instant `isVisible()`.
 - `errorOptions`: options for the watchers used during the write, for
   example `{ urlFilter }` to leave out a long-poll.
-- `flush`: `{ quiet, timeout }` passed to `flush()` after `writeInB`, if the
-  write's requests need longer to settle than the defaults allow.
+- `flush`: options for `flush()` (`quiet`, `timeout`, `ignore`,
+  `onFlushTimeout`, see above), used both when waiting for tab B's refetches
+  and after `writeInB`. Use `ignore` for a long poll tab B keeps open.
 
 Before `writeInB` runs, the scenario waits for the requests tab B made in
 reaction to the change (a refetch on focus or on a storage event) to settle,
@@ -326,9 +341,10 @@ and `focus-only` and fail, with a specific message, on `buggy`,
 - The watchers see HTTP traffic made by the page. WebSocket messages and
   subscription errors are not recorded.
 - `flush()` waits up to its `timeout` for watched requests in flight. A
-  long-poll or streaming request keeps it waiting that long, so leave those
-  out with `urlFilter`: requests that do not match it are neither recorded nor
-  waited for.
+  long-poll or streaming request (other than EventSource) keeps it waiting
+  that long, and it then warns. Leave those out with `flush({ ignore })`
+  (still recorded, not waited for) or `urlFilter` (neither recorded nor
+  waited for).
 - Deciding whether an error was "shown" is up to your `errorsShown` callback;
   the package cannot tell on its own.
 

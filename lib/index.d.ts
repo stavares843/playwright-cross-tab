@@ -101,6 +101,18 @@ export interface FlushOptions {
   quiet?: number;
   /** Upper bound on the whole wait. Default 5000 ms. */
   timeout?: number;
+  /**
+   * Requests not to wait for (a long poll, a stream), by URL. Their errors are
+   * still recorded; flush() just does not wait for them to finish.
+   */
+  ignore?: UrlFilter;
+  /** Wait for EventSource (server-sent events) streams too. Default false: they never finish. */
+  includeEventSource?: boolean;
+  /**
+   * What to do when `timeout` runs out with watched requests still in flight:
+   * 'warn' (default) logs them with console.warn, 'throw' rejects with them.
+   */
+  onFlushTimeout?: 'warn' | 'throw';
 }
 
 export interface Watcher<E extends ErrorEntry = ErrorEntry> {
@@ -113,7 +125,8 @@ export interface Watcher<E extends ErrorEntry = ErrorEntry> {
   /**
    * Waits until no watched request is in flight, every response body is read
    * and the page has been quiet for `quiet` ms, or until `timeout`.
-   * Only requests that pass the watcher's `urlFilter` are waited for.
+   * Only requests that pass the watcher's `urlFilter` are waited for, and
+   * EventSource streams and requests matching `ignore` are not.
    */
   flush(options?: FlushOptions): Promise<E[]>;
   clear(): void;
@@ -163,7 +176,7 @@ interface WriteCheck<T> {
   errorsShown?: ErrorsShown;
   /** Options for the watchers used during the write. */
   errorOptions?: ErrorWatcherOptions;
-  /** How long to wait for the write's requests to settle. */
+  /** flush() options for waiting on tab B's refetches and the write's requests. */
   flush?: FlushOptions;
   /** How long to wait for each tab to reflect the change. Default 5000 ms. */
   timeout?: number;

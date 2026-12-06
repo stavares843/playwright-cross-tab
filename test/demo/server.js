@@ -120,6 +120,14 @@ function createApp() {
     if (url.pathname === '/poll') {
       return void setTimeout(() => send(res, 200, { events: [] }), 10000);
     }
+    // A server-sent event stream that never ends: one event, then a comment
+    // every second to keep it open.
+    if (url.pathname === '/events') {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+      res.write('data: hello\n\n');
+      const timer = setInterval(() => res.write(': keep-alive\n\n'), 1000);
+      return void req.on('close', () => clearInterval(timer));
+    }
     send(res, 404, { message: 'Not found' });
   });
 

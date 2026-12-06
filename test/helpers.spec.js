@@ -218,10 +218,84 @@ test.describe('watchers', () => {
     expect(Date.now() - started).toBeLessThan(1500);
 
     started = Date.now();
-    await unfiltered.flush({ timeout: 700 });
+    await expect(unfiltered.flush({ timeout: 700, onFlushTimeout: 'throw' })).rejects.toThrow(/\/poll/);
     const took = Date.now() - started;
     expect(took).toBeGreaterThanOrEqual(650);
     expect(took).toBeLessThan(2000);
+  });
+
+  test('flush() does not wait for an EventSource stream', async ({ page, app }) => {
+    await page.goto(app.url());
+    const failed = watchFailedRequests(page);
+    await page.evaluate(
+      () =>
+        new Promise((resolve, reject) => {
+          const source = new EventSource('/events');
+          source.onmessage = () => resolve();
+          source.onerror = () => reject(new Error('EventSource failed'));
+        }),
+    );
+    const started = Date.now();
+    await failed.flush({ onFlushTimeout: 'throw' });
+    expect(Date.now() - started).toBeLessThan(1500);
+  });
+
+  test('flush() waits for an EventSource stream only with includeEventSource', async ({ page, app }) => {
+    await page.goto(app.url());
+    const failed = watchFailedRequests(page);
+    await page.evaluate(() => {
+      new EventSource('/events');
+    });
+    await expect(failed.flush({ includeEventSource: true, timeout: 700, onFlushTimeout: 'throw' })).rejects.toThrow(
+      /flush\(\) gave up after 700ms with 1 request\(s\) still pending[\s\S]*\/events/,
+    );
+  });
+
+  test('flush({ ignore }) does not wait for matching requests, but still records their errors', async ({ page, app }) => {
+    await page.goto(app.url());
+    const failed = watchFailedRequests(page);
+    await page.evaluate(() => {
+      fetch('/poll');
+      fetch('/status/500');
+    });
+    const started = Date.now();
+    const entries = await failed.flush({ ignore: '/poll', onFlushTimeout: 'throw' });
+    expect(Date.now() - started).toBeLessThan(1500);
+    expect(entries.map((e) => e.status)).toEqual([500]);
+
+    // A predicate works too.
+    await failed.flush({ ignore: (url) => new URL(url).pathname === '/poll', onFlushTimeout: 'throw' });
+  });
+
+  test('a flush that times out warns with the pending URLs by default', async ({ page, app }) => {
+    await page.goto(app.url());
+    const errors = watchErrors(page);
+    await page.evaluate(() => {
+      fetch('/poll');
+    });
+    const warnings = [];
+    const warn = console.warn;
+    console.warn = (message) => warnings.push(message);
+    try {
+      await errors.flush({ timeout: 500 });
+    } finally {
+      console.warn = warn;
+    }
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/^watchErrors: flush\(\) gave up after 500ms with 1 request\(s\) still pending/);
+    expect(warnings[0]).toContain(`${app.origin}/poll`);
+  });
+
+  test('a flush that times out throws with onFlushTimeout: "throw"', async ({ page, app }) => {
+    await page.goto(app.url());
+    const failed = watchFailedRequests(page);
+    await page.evaluate(() => {
+      fetch('/poll');
+    });
+    await expect(failed.expectNone({ flush: { timeout: 500, onFlushTimeout: 'throw' } })).rejects.toThrow(
+      /watchFailedRequests: flush\(\) gave up after 500ms[\s\S]*\/poll/,
+    );
+    await expect(failed.flush({ onFlushTimeout: 'loud' })).rejects.toThrow(/onFlushTimeout must be 'warn' or 'throw'/);
   });
 
   test('watchGraphQLErrors records errors arrays on HTTP 200', async ({ page, app }) => {
