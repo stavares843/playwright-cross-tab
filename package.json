@@ -1,0 +1,42 @@
+{
+  "name": "playwright-cross-tab",
+  "version": "0.1.0",
+  "description": "Playwright helpers for cross-tab consistency tests: act in one tab, check that the other tab follows (workspace switch, logout, role change, stale writes)",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "files": [
+    "lib",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "playwright",
+    "testing",
+    "e2e",
+    "tabs",
+    "multi-tab",
+    "cross-tab",
+    "localstorage",
+    "session",
+    "graphql"
+  ],
+  "license": "MIT",
+  "author": "Sara Tavares",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/stavares843/playwright-cross-tab.git"
+  },
+  "engines": {
+    "node": ">=18.18"
+  },
+  "scripts": {
+    "test": "playwright test",
+    "demo": "node test/demo/server.js"
+  },
+  "peerDependencies": {
+    "@playwright/test": ">=1.40.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.57.0"
+  }
+}
