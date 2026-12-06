@@ -311,7 +311,8 @@ test.describe('watchers', () => {
 
   test('flush({ ignore }) does not wait for matching requests, but still records their errors', async ({ page, app }) => {
     await page.goto(app.url());
-    const failed = watchFailedRequests(page);
+    // Not the page's own /api/me, which answers 401 while logged out.
+    const failed = watchFailedRequests(page, { urlFilter: /\/(poll|status)\b/ });
     await page.evaluate(() => {
       fetch('/poll');
       fetch('/status/500');
@@ -575,8 +576,10 @@ test.describe('watchWebSockets', () => {
 
   test('watchErrors includes WebSocket errors only when asked', async ({ page, app }) => {
     await page.goto(app.url());
-    const without = watchErrors(page);
-    const withSockets = watchErrors(page, { websocket: true });
+    // The top-level urlFilter leaves out the page's own /api/me (a 401 while
+    // logged out) and applies to the WebSocket watcher too.
+    const without = watchErrors(page, { urlFilter: '/ws' });
+    const withSockets = watchErrors(page, { urlFilter: '/ws', websocket: true });
     await withSockets.ready;
     await openSocket(page, '/ws?close=4001');
     expect(await without.flush()).toEqual([]);
