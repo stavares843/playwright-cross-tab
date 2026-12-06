@@ -240,9 +240,12 @@ export interface TwoTabs {
 interface WriteCheck<T> {
   /** Write from tab B after the change; throw if the outcome is wrong. */
   writeInB?: (page: Page, expected: T) => unknown | Promise<unknown>;
-  /** Return true if tab B displays the errors recorded during the write. */
+  /**
+   * Return true if tab B displays the errors recorded. Called with the errors
+   * from B's refetches after the change, then with those from the write.
+   */
   errorsShown?: ErrorsShown;
-  /** Options for the watchers used during the write. */
+  /** Options for the watchers on tab B, during its refetches and during the write. */
   errorOptions?: ErrorWatcherOptions;
   /**
    * flush() options for waiting on tab B's refetches (default timeout 2000 ms)
@@ -264,9 +267,10 @@ export interface RoleChangeOptions<R> extends WriteCheck<R> {
   role: R;
 }
 /**
- * A write attempted after the logout is usually refused with a 401. That counts
- * as an error like any other: show it (and confirm with `errorsShown`), or
- * leave it out with `errorOptions`, or the scenario fails.
+ * A write attempted after the logout is usually refused with a 401, and so is
+ * tab B's own refetch of the session. Those count as errors like any other:
+ * show them (and confirm with `errorsShown`), or leave them out with
+ * `errorOptions` (`ignore`), or the scenario fails.
  */
 export interface LogoutOptions extends WriteCheck<{ loggedOut: true }> {
   login?: (page: Page) => unknown | Promise<unknown>;

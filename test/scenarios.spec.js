@@ -153,6 +153,66 @@ test.describe('contextSwitchPropagates', () => {
     expect(warnings.some((w) => /flush\(\) gave up after 5000ms/.test(w))).toBe(true);
   });
 
+  /**
+   * Makes tab B's Notes refetches answer with a GraphQL error until the write
+   * starts, and returns options whose writeInB marks that start.
+   */
+  async function failRefetchesInB(tabs, app) {
+    let writing = false;
+    await tabs.b.route('**/graphql', (route) => {
+      if (!writing && route.request().postDataJSON().operationName === 'Notes') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ data: null, errors: [{ message: 'Notes failed after the switch' }] }),
+        });
+      }
+      return route.continue();
+    });
+    const write = writeNoteFrom(app);
+    return {
+      ...options(app),
+      writeInB: async (page, workspace) => {
+        writing = true;
+        await write(page, workspace);
+      },
+    };
+  }
+
+  test('fails when tab B refetches with errors after the switch and the UI does not show them', async ({ tabs, app }) => {
+    await openBoth(tabs, app, 'fixed');
+    const { errorsShown, ...rest } = await failRefetchesInB(tabs, app);
+    const error = await contextSwitchPropagates(tabs, rest).catch((e) => e);
+    expect(error.message).toMatch(
+      /^contextSwitchPropagates: tab B produced \d+ error\(s\) while catching up with the change that the UI did not show:\n  - GraphQL Notes \(200\).*Notes failed after the switch/,
+    );
+    // The write itself went through.
+    expect(error.message).not.toMatch(/during the write/);
+    expect(app.state.notes.work).toHaveLength(1);
+  });
+
+  test('passes when tab B refetches with errors after the switch and the UI shows them', async ({ tabs, app }) => {
+    await openBoth(tabs, app, 'fixed');
+    await contextSwitchPropagates(tabs, await failRefetchesInB(tabs, app));
+  });
+
+  test('passes when the errors tab B refetches with are left out with errorOptions', async ({ tabs, app }) => {
+    await openBoth(tabs, app, 'fixed');
+    const { errorsShown, ...rest } = await failRefetchesInB(tabs, app);
+    await contextSwitchPropagates(tabs, {
+      ...rest,
+      errorOptions: { graphql: { ignore: (entry) => entry.operationName === 'Notes' } },
+    });
+  });
+
+  test('the errors tab B refetches with go through the same URL filters as the write check', async ({ tabs, app }) => {
+    await openBoth(tabs, app, 'fixed');
+    const { errorsShown, ...rest } = await failRefetchesInB(tabs, app);
+    // The top-level filter applies on top of the GraphQL watcher's own, so no
+    // GraphQL URL is watched.
+    await contextSwitchPropagates(tabs, { ...rest, errorOptions: { urlFilter: '/api/' } });
+  });
+
   test('without writeInB, the stale write goes unnoticed (why the write check exists)', async ({ tabs, app }) => {
     await openBoth(tabs, app, 'stale-write');
     const { writeInB, ...displayOnly } = options(app);
@@ -197,7 +257,12 @@ test.describe('logoutPropagates', () => {
 
   test('fails on an expected 401 that the UI does not show, unless it is left out', async ({ tabs, app }) => {
     await tabs.a.goto(app.url('fixed'));
-    await expect(logoutPropagates(tabs, { ...options(app), writeInB: tryToWriteAfterLogout(app) })).rejects.toThrow(
+    const error = await logoutPropagates(tabs, { ...options(app), writeInB: tryToWriteAfterLogout(app) }).catch((e) => e);
+    // Tab B's own refetch of /api/me after the logout is refused too.
+    expect(error.message).toMatch(
+      /^logoutPropagates: tab B produced \d+ error\(s\) while catching up with the change that the UI did not show:\n  - GET .*\/api\/me: HTTP 401/,
+    );
+    expect(error.message).toMatch(
       /logoutPropagates: tab B produced 1 error\(s\) during the write that the UI did not show:\n  - POST .*\/graphql: HTTP 401/,
     );
   });

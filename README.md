@@ -272,12 +272,16 @@ All three accept the same optional write check:
   `onFlushTimeout`, see above), used both when waiting for tab B's refetches
   and after `writeInB`. Use `ignore` for a long poll tab B keeps open.
 
-Before `writeInB` runs, the scenario waits for the requests tab B made in
-reaction to the change (a refetch on focus or on a storage event) to settle,
-so a late response from those is not counted against the write. That wait
-gives up after 2000 ms unless `flush.timeout` says otherwise, since it only
-covers refetches already under way; the wait after the write keeps the
-5000 ms default.
+Tab B's requests are recorded from the moment tab A acts. Before `writeInB`
+runs, the scenario waits for the requests tab B made in reaction to the change
+(a refetch on focus or on a storage event) to settle, so a late response from
+those is not counted against the write. That wait gives up after 2000 ms
+unless `flush.timeout` says otherwise, since it only covers refetches already
+under way; the wait after the write keeps the 5000 ms default. Errors from
+those refetches are reported like errors from the write: the scenario fails
+unless `errorsShown` confirms the UI displayed them, or `errorOptions` (its
+`urlFilter` or `ignore`) leaves them out. A refetch that fails after the
+change is often the bug itself.
 
 The write check matters. A tab can update its header and still post the old
 workspace id from a form that captured it on mount. The display check passes;
@@ -324,11 +328,13 @@ Tab B must look logged in before the logout, otherwise the test proves
 nothing and the scenario says so.
 
 A write attempted after a logout is usually refused with a 401 or an auth
-error. The write check treats that like any other error: the scenario fails
-unless `errorsShown` confirms the UI displayed it. If your app shows the
-refusal (a "session expired" banner, a redirect to the login page), return
-`true` from `errorsShown` when it does. If the refusal is expected and not
-shown, leave it out explicitly:
+error, and so is tab B's own refetch of the session (a `GET /api/me`, say)
+when it catches up with the logout. The write check treats both like any
+other error: the scenario fails unless `errorsShown` confirms the UI displayed
+them. If your app shows the refusal (a "session expired" banner, a redirect to
+the login page), return `true` from `errorsShown` when it does. If the
+refusals are expected and not shown, leave them out explicitly with `ignore`,
+which covers the refetches and the write alike:
 
 ```js
 await logoutPropagates(tabs, {
