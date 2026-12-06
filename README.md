@@ -181,6 +181,9 @@ await errors.expectNone({
   to the watcher's `unreadable` list instead, and is listed when
   `expectNone()` fails.
 - Both take `urlFilter` (string, RegExp or function) and `ignore(entry)`.
+  If `ignore` throws, the entry is kept and the next `flush()` (or
+  `expectNone()`) throws with that error, so a broken filter fails the test
+  instead of turning into an unhandled rejection.
 - `watchErrors(page, { urlFilter, http, graphql })` runs both. `http` and
   `graphql` are the options for each watcher; a top-level `urlFilter`
   applies to both, on top of their own (so the GraphQL side still only looks

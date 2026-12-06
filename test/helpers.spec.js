@@ -507,6 +507,46 @@ test.describe('watchers', () => {
     expect(entry.errors[0].message).toBe('Unknown operation Nope');
   });
 
+  test('a throwing ignore in watchGraphQLErrors is reported by flush(), not an unhandled rejection', async ({ page, app }) => {
+    await page.goto(app.url());
+    await page.route('**/graphql', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ errors: [{ message: 'boom' }] }) }),
+    );
+    const unhandled = [];
+    const onUnhandled = (reason) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const gql = watchGraphQLErrors(page, {
+        ignore: () => {
+          throw new Error('bad filter');
+        },
+      });
+      await page.evaluate(() => fetch('/graphql', { method: 'POST', body: '{}' }));
+      await expect(gql.flush()).rejects.toThrow(/watchGraphQLErrors: the ignore callback threw on .*graphql.*: bad filter\. The entry was kept\./);
+      // Reported once; the entry itself was not dropped.
+      expect(gql.entries.map((e) => e.errors[0].message)).toEqual(['boom']);
+      expect(await gql.flush()).toHaveLength(1);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+    expect(unhandled).toEqual([]);
+  });
+
+  test('a throwing ignore in watchFailedRequests is reported through watchErrors().flush()', async ({ page, app }) => {
+    await page.goto(app.url());
+    const errors = watchErrors(page, {
+      http: {
+        ignore: () => {
+          throw new Error('bad http filter');
+        },
+      },
+    });
+    await page.evaluate(() => fetch('/status/500'));
+    await expect(errors.flush()).rejects.toThrow(/watchFailedRequests: the ignore callback threw on .*HTTP 500: bad http filter/);
+    expect(errors.entries.map((e) => e.status)).toEqual([500]);
+  });
+
   test('watchGraphQLErrors records a failing response whose body cannot be read', async ({ page, app }) => {
     await page.goto(app.url());
     // A proxy error page sent with a JSON content type.
