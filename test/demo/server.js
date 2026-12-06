@@ -104,9 +104,18 @@ function createApp() {
     if (req.method === 'POST' && url.pathname === '/graphql') {
       return graphql(req, res, session, cookies);
     }
-    // For the watcher tests: /status/503 answers with that status.
+    // For the watcher tests: /status/503 answers with that status,
+    // /status/503?delay=800 does so after 800 ms.
     const status = url.pathname.match(/^\/status\/(\d{3})$/);
-    if (status) return send(res, Number(status[1]), { status: Number(status[1]) });
+    if (status) {
+      const code = Number(status[1]);
+      const delay = Number(url.searchParams.get('delay')) || 0;
+      return void setTimeout(() => send(res, code, { status: code }), delay);
+    }
+    // A long-poll request that stays open for 10 s.
+    if (url.pathname === '/poll') {
+      return void setTimeout(() => send(res, 200, { events: [] }), 10000);
+    }
     send(res, 404, { message: 'Not found' });
   });
 

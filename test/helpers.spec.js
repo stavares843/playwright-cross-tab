@@ -100,6 +100,58 @@ test.describe('watchers', () => {
     expect(failed.entries).toEqual([]);
   });
 
+  test('flush() waits for a request that starts after the action returns', async ({ page, app }) => {
+    await page.goto(app.url());
+    const failed = watchFailedRequests(page, { urlFilter: '/status/' });
+    // Like a debounce or an effect: the request starts 100 ms after evaluate returns.
+    await page.evaluate(() => {
+      setTimeout(() => fetch('/status/500'), 100);
+    });
+    expect((await failed.flush()).map((e) => e.status)).toEqual([500]);
+  });
+
+  test('flush() waits for a slow request that evaluate did not await', async ({ page, app }) => {
+    await page.goto(app.url());
+    const failed = watchFailedRequests(page, { urlFilter: '/status/' });
+    await page.evaluate(() => {
+      fetch('/status/503?delay=800');
+    });
+    const started = Date.now();
+    expect((await failed.flush()).map((e) => e.status)).toEqual([503]);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(600);
+  });
+
+  test('flush() quiet period is configurable', async ({ page, app }) => {
+    await page.goto(app.url());
+    const failed = watchFailedRequests(page, { urlFilter: '/status/' });
+    await page.evaluate(() => {
+      setTimeout(() => fetch('/status/500'), 500);
+    });
+    expect(await failed.flush({ quiet: 100 })).toEqual([]);
+    expect((await failed.flush({ quiet: 800 })).map((e) => e.status)).toEqual([500]);
+  });
+
+  test('flush() does not wait for requests outside urlFilter, and stops at its timeout', async ({ page, app }) => {
+    await page.goto(app.url());
+    await page.evaluate(() => {
+      fetch('/poll');
+    });
+    const filtered = watchFailedRequests(page, { urlFilter: '/status/' });
+    const unfiltered = watchFailedRequests(page);
+    await page.evaluate(() => {
+      fetch('/poll');
+    });
+    let started = Date.now();
+    await filtered.flush();
+    expect(Date.now() - started).toBeLessThan(1500);
+
+    started = Date.now();
+    await unfiltered.flush({ timeout: 700 });
+    const took = Date.now() - started;
+    expect(took).toBeGreaterThanOrEqual(650);
+    expect(took).toBeLessThan(2000);
+  });
+
   test('watchGraphQLErrors records errors arrays on HTTP 200', async ({ page, app }) => {
     await page.goto(app.url());
     const gql = watchGraphQLErrors(page);

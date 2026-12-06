@@ -127,8 +127,16 @@ await errors.expectNone({
   containing `graphql` by default and handles batched (array) responses.
 - Both take `urlFilter` (string, RegExp or function) and `ignore(entry)`.
 
-Every watcher has `entries`, `flush()` (waits for in-flight requests and body
-parsing, up to 5 s), `clear()`, `stop()` and `expectNone({ shown, message })`.
+Every watcher has `entries`, `flush()`, `clear()`, `stop()` and
+`expectNone({ shown, message, flush })`.
+
+`flush({ quiet, timeout })` waits until no watched request is in flight, every
+response body has been read, and the page has gone `quiet` ms (default 300)
+without starting or finishing a watched request. The quiet period is what
+catches a request sent from a timer, an effect or a debounce after your click
+has already resolved. `timeout` (default 5000 ms) bounds the whole wait; when
+it runs out, `flush()` returns what was recorded so far. Only requests that
+pass the watcher's `urlFilter` are waited for.
 
 ## Scenarios
 
@@ -146,6 +154,10 @@ All three accept the same optional write check:
   GraphQL errors from tab B are recorded. If any were recorded, this must
   return `true` (the UI displayed them), or the scenario fails and lists them.
   Without `errorsShown`, any recorded error fails the scenario.
+- `errorOptions`: options for the watchers used during the write, for
+  example `{ urlFilter }` to leave out a long-poll.
+- `flush`: `{ quiet, timeout }` passed to `flush()` after `writeInB`, if the
+  write's requests need longer to settle than the defaults allow.
 
 The write check matters. A tab can update its header and still post the old
 workspace id from a form that captured it on mount. The display check passes;
@@ -161,7 +173,7 @@ between.
 | `switchTo(page, target)` | Performs the switch. Called on tab A. |
 | `currentContext(page)` | Returns the context a tab shows. |
 | `target` | The context to switch to. Must differ from what tab B shows at the start. |
-| `writeInB`, `errorsShown`, `timeout` | As above. `timeout` defaults to 5000 ms. |
+| `writeInB`, `errorsShown`, `errorOptions`, `flush`, `timeout` | As above. `timeout` defaults to 5000 ms. |
 
 ```js
 await contextSwitchPropagates(tabs, {
@@ -247,8 +259,10 @@ and `focus-only` and fail, with a specific message, on `buggy` and
   also works between pages of one context, but the demo does not exercise it.
 - The watchers see HTTP traffic made by the page. WebSocket messages and
   subscription errors are not recorded.
-- `flush()` waits up to 5 s for in-flight requests. A long-poll or streaming
-  request keeps it waiting that long, so filter those out with `urlFilter`.
+- `flush()` waits up to its `timeout` for watched requests in flight. A
+  long-poll or streaming request keeps it waiting that long, so leave those
+  out with `urlFilter`: requests that do not match it are neither recorded nor
+  waited for.
 - Deciding whether an error was "shown" is up to your `errorsShown` callback;
   the package cannot tell on its own.
 

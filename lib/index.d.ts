@@ -88,14 +88,29 @@ export type ErrorEntry = HttpErrorEntry | NetworkErrorEntry | GraphQLErrorEntry;
 /** Return true when the page visibly shows the recorded errors. */
 export type ErrorsShown = (page: Page, entries: ErrorEntry[]) => boolean | Promise<boolean>;
 
+export interface FlushOptions {
+  /**
+   * How long the page must go without starting or finishing a watched request
+   * before flush() returns. Catches requests sent from a timer, effect or
+   * debounce after the action resolved. Default 300 ms.
+   */
+  quiet?: number;
+  /** Upper bound on the whole wait. Default 5000 ms. */
+  timeout?: number;
+}
+
 export interface Watcher<E extends ErrorEntry = ErrorEntry> {
   readonly entries: E[];
-  /** Waits (up to `timeout`, default 5000 ms) for in-flight requests and body parsing to finish. */
-  flush(options?: { timeout?: number }): Promise<E[]>;
+  /**
+   * Waits until no watched request is in flight, every response body is read
+   * and the page has been quiet for `quiet` ms, or until `timeout`.
+   * Only requests that pass the watcher's `urlFilter` are waited for.
+   */
+  flush(options?: FlushOptions): Promise<E[]>;
   clear(): void;
   stop(): void;
   /** Throws if anything was recorded, unless `shown` confirms the UI displays it. */
-  expectNone(options?: { shown?: ErrorsShown; message?: string }): Promise<void>;
+  expectNone(options?: { shown?: ErrorsShown; message?: string; flush?: FlushOptions }): Promise<void>;
 }
 
 export interface FailedRequestOptions {
@@ -132,6 +147,8 @@ interface WriteCheck<T> {
   errorsShown?: ErrorsShown;
   /** Options for the watchers used during the write. */
   errorOptions?: { http?: FailedRequestOptions; graphql?: GraphQLErrorOptions };
+  /** How long to wait for the write's requests to settle. */
+  flush?: FlushOptions;
   /** How long to wait for each tab to reflect the change. Default 5000 ms. */
   timeout?: number;
 }
