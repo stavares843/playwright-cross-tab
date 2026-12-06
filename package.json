@@ -43,6 +43,7 @@
     "node": ">=20"
   },
   "scripts": {
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
     "test": "playwright test",
     "test:stress": "playwright test --grep @deadline --repeat-each=25 --workers=8",
     "demo": "node test/demo/server.js"
@@ -51,6 +52,7 @@
     "@playwright/test": ">=1.40.0"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.0"
+    "@playwright/test": "^1.65.0",
+    "typescript": "^6.0.3"
   }
 }
