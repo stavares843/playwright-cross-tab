@@ -71,6 +71,31 @@ test.describe('expectEventually', () => {
       expectEventually(page, () => { throw new Error('still wrong'); }, { timeout: 200, interval: 20, message: 'B never updated' }),
     ).rejects.toThrow(/B never updated \(waited 200ms\)\nLast failure: still wrong/);
   });
+  test('only false means "not yet": undefined, null, 0 and an empty string pass', async ({ page }) => {
+    for (const value of [undefined, null, 0, '']) {
+      let calls = 0;
+      expect(await expectEventually(page, () => (calls++, value), { interval: 10 })).toBe(value);
+      expect(calls).toBe(1);
+    }
+  });
+
+  test('a slow attempt does not hold the call past the timeout', async ({ page }) => {
+    await page.setContent('<p>no such element here</p>');
+    const started = Date.now();
+    // textContent() on a missing element waits for it with no timeout of its own.
+    await expect(
+      expectEventually(page, (p) => p.locator('#missing').textContent(), { timeout: 300 }),
+    ).rejects.toThrow(/\(waited 300ms\)\nLast failure: the callback was still running when the time ran out/);
+    expect(Date.now() - started).toBeLessThan(1500);
+  });
+
+  test('a slow last attempt still reports the failure before it', async ({ page }) => {
+    let calls = 0;
+    const fn = () => (++calls === 1 ? Promise.reject(new Error('first try failed')) : new Promise(() => {}));
+    await expect(expectEventually(page, fn, { timeout: 300, interval: 10 })).rejects.toThrow(
+      /still running when the time ran out; the attempt before it failed with: first try failed/,
+    );
+  });
 });
 
 test.describe('watchers', () => {

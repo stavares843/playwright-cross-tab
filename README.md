@@ -100,9 +100,25 @@ Calls `fn(page)` until it neither throws nor returns `false`, then resolves
 with its return value. On timeout it throws with the last failure attached.
 Defaults: 5000 ms timeout, 100 ms between attempts.
 
+Only `false` means "not yet". Any other value, including `undefined`, `null`,
+`0` and `''`, counts as passed, so an assertion-style callback that throws on
+failure and returns nothing works as expected. If you return a value to be
+checked, return a real boolean.
+
 ```js
 await expectEventually(tabs.b, async (page) =>
   (await page.getByTestId('role').textContent()) === 'viewer');
+```
+
+Each attempt is raced against the time left, so a call never runs much past
+`timeout`. An attempt that is still running when time runs out is abandoned,
+not cancelled, and keeps going in the background. Use bounded waits inside
+the callback, so a stuck attempt does not overlap the next step of your test:
+
+```js
+// textContent() on a missing element waits for it with no limit of its own.
+await expectEventually(tabs.b, (page) =>
+  page.getByTestId('role').textContent({ timeout: 1000 }));
 ```
 
 ### `watchFailedRequests(page)` / `watchGraphQLErrors(page)` / `watchErrors(page)`
@@ -207,7 +223,7 @@ await contextSwitchPropagates(tabs, {
 | --- | --- |
 | `login(page)` | Optional. Logs in through tab A, then loads tab B (goes to tab A's URL if B is blank, reloads it otherwise). |
 | `logout(page)` | Logs out in tab A. |
-| `isLoggedOut(page)` | `true` when a tab shows the logged-out state. |
+| `isLoggedOut(page)` | `true` when a tab shows the logged-out state, `false` when it does not. Any other value fails the scenario at once, so a forgotten `return` cannot pass as logged out. |
 | `writeInB(page)` | Optional. Tries a write from tab B; throw if it went through. |
 
 Tab B must look logged in before the logout, otherwise the test proves

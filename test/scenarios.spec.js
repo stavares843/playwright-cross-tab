@@ -148,6 +148,38 @@ test.describe('argument checks', () => {
     await expect(logoutPropagates({ a: tabs.a }, { logout() {}, isLoggedOut() {} })).rejects.toThrow(/\{ a, b \}/);
   });
 
+  test('a read of tab B that keeps failing is reported as such, with its cause', async ({ tabs, app }) => {
+    await openBoth(tabs, app, 'fixed');
+    const currentContext = async (page) => {
+      if (page === tabs.b && (await page.getByTestId('workspace').textContent()) === 'work') {
+        throw new Error('the workspace badge is detached');
+      }
+      return app.currentWorkspace(page);
+    };
+    await expect(
+      contextSwitchPropagates(tabs, { switchTo: app.switchTo, currentContext, target: 'work', timeout }),
+    ).rejects.toThrow(
+      /tab A changed context to 'work', but reading tab B failed: the workspace badge is detached \(waited 1500ms\)/,
+    );
+  });
+
+  test('isLoggedOut must return a boolean', async ({ tabs, app }) => {
+    await tabs.a.goto(app.url('fixed'));
+    const started = Date.now();
+    await expect(
+      logoutPropagates(tabs, {
+        login: app.login,
+        logout: app.logout,
+        // A forgotten `return`: undefined must not read as "logged out".
+        isLoggedOut: async (page) => {
+          await app.isLoggedOut(page);
+        },
+        timeout,
+      }),
+    ).rejects.toThrow(/isLoggedOut\(\) must return true or false, got undefined/);
+    expect(Date.now() - started).toBeLessThan(timeout);
+  });
+
   test('a target tab B already shows is refused, since the test would prove nothing', async ({ tabs, app }) => {
     await openBoth(tabs, app, 'fixed');
     await expect(

@@ -55,6 +55,8 @@ export interface EventuallyOptions {
 /**
  * Calls `fn(page)` until it neither throws nor returns `false`.
  * Resolves with its last return value; throws the last failure on timeout.
+ * Only `false` means retry: `undefined`, `null`, `0` and `''` count as passed.
+ * Each attempt is raced against the time left; use bounded waits inside `fn`.
  */
 export function expectEventually<T>(
   page: Page,
@@ -180,6 +182,7 @@ export interface RoleChangeOptions<R> extends WriteCheck<R> {
 export interface LogoutOptions extends WriteCheck<{ loggedOut: true }> {
   login?: (page: Page) => unknown | Promise<unknown>;
   logout: (page: Page) => unknown | Promise<unknown>;
+  /** Must return a boolean; anything else fails the scenario. */
   isLoggedOut: (page: Page) => boolean | Promise<boolean>;
 }
 
