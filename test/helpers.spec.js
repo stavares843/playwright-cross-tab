@@ -131,6 +131,34 @@ test.describe('expectEventually', () => {
     expect(Date.now() - started).toBeLessThan(1500);
   });
 
+  test('timeout: 0 tries once and waits for that attempt, even an async one', async ({ page }) => {
+    let calls = 0;
+    const slowPass = async () => {
+      calls++;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return 'passed';
+    };
+    expect(await expectEventually(page, slowPass, { timeout: 0 })).toBe('passed');
+    expect(calls).toBe(1);
+
+    calls = 0;
+    const slowFail = async () => {
+      calls++;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      throw new Error('not there');
+    };
+    await expect(expectEventually(page, slowFail, { timeout: 0, interval: 1 })).rejects.toThrow(
+      /\(timeout 0: tried once\)\nLast failure: not there/,
+    );
+    expect(calls).toBe(1);
+
+    calls = 0;
+    await expect(expectEventually(page, () => (calls++, false), { timeout: 0 })).rejects.toThrow(
+      /tried once\)\nLast failure: the callback returned false/,
+    );
+    expect(calls).toBe(1);
+  });
+
   test('aborts the signal of an attempt that runs out of time, so the callback can stop', async ({ page }) => {
     const signals = [];
     let stopped = false;

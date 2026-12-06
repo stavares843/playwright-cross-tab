@@ -108,6 +108,9 @@ Calls `fn(page, { signal })` until it neither throws nor returns `false`, then r
 with its return value. On timeout it throws with the last failure attached.
 Defaults: 5000 ms timeout, 100 ms between attempts.
 
+`timeout: 0` means "try once": the callback runs a single time, its result
+is awaited however long it takes, and a failure is thrown at once.
+
 Only `false` means "not yet". Any other value, including `undefined`, `null`,
 `0` and `''`, counts as passed, so an assertion-style callback that throws on
 failure and returns nothing works as expected. If you return a value to be

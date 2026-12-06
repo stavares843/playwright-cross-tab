@@ -44,7 +44,10 @@ export function createTabs(context: BrowserContext, first?: Page): Promise<Tabs>
 export function focus(page: Page): Promise<void>;
 
 export interface EventuallyOptions {
-  /** Default 5000 ms. */
+  /**
+   * Default 5000 ms. 0 means "try once": a single attempt, awaited to the
+   * end, and no retry.
+   */
   timeout?: number;
   /** Delay between attempts. Default 100 ms. */
   interval?: number;
