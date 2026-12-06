@@ -39,12 +39,12 @@
     return String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
   }
 
+  function postJSON(url, body) {
+    return fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  }
+
   async function gql(operationName, variables) {
-    const res = await fetch('/graphql', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ operationName, query: operationName, variables }),
-    });
+    const res = await postJSON('/graphql', { operationName, query: operationName, variables });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(body.message || 'HTTP ' + res.status);
     if (body.errors && body.errors.length) throw new Error(body.errors[0].message);
@@ -97,7 +97,7 @@
         Role: <span data-testid="role">${escape(state.me.role)}</span>
         <label>Go to
           <select id="ws-select">
-            ${['personal', 'work'].map((w) => `<option ${w === state.workspace ? 'selected' : ''}>${w}</option>`).join('')}
+            ${state.me.workspaces.map((w) => `<option ${w === state.workspace ? 'selected' : ''}>${w}</option>`).join('')}
           </select>
         </label>
         <button id="switch">Switch workspace</button>
@@ -117,13 +117,9 @@
     event.preventDefault();
     state.error = '';
     if (event.target.id === 'login') {
-      const res = await fetch('/api/login', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          email: document.getElementById('email').value,
-          password: document.getElementById('password').value,
-        }),
+      const res = await postJSON('/api/login', {
+        email: document.getElementById('email').value,
+        password: document.getElementById('password').value,
       });
       if (!res.ok) return report(new Error('Wrong email or password'));
       localStorage.removeItem('loggedOut');
@@ -159,7 +155,7 @@
       }
     } else if (id === 'logout') {
       if (mode === 'stale-logout') localStorage.setItem('loggedOut', '1');
-      else await fetch('/api/logout', { method: 'POST' });
+      else await postJSON('/api/logout', {});
       localStorage.setItem('authVersion', String(Date.now()));
       announce('logout');
       state.me = null;

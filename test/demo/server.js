@@ -103,7 +103,7 @@ function createApp() {
     }
     if (req.method === 'GET' && url.pathname === '/api/me') {
       if (!session) return send(res, 401, { message: 'Not logged in' });
-      return send(res, 200, { email: session.email, role: state.role });
+      return send(res, 200, { email: session.email, role: state.role, workspaces: WORKSPACES });
     }
     if (req.method === 'POST' && url.pathname === '/graphql') {
       return graphql(req, res, session, cookies);
@@ -189,7 +189,7 @@ async function startServer(port = 0) {
   };
 }
 
-module.exports = { startServer, WORKSPACES };
+module.exports = { startServer };
 
 if (require.main === module) {
   startServer(Number(process.env.PORT) || 3000).then(({ url }) => {
