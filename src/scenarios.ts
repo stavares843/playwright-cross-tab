@@ -1,39 +1,35 @@
-'use strict';
+import { isDeepStrictEqual, inspect } from 'node:util';
+import type { Page } from '@playwright/test';
+import { focus } from './tabs';
+import { expectEventually, StopRetrying } from './eventually';
+import { watchErrors, describeEntry } from './watch';
+import type { ContextSwitchOptions, ErrorEntry, LogoutOptions, RoleChangeOptions, TwoTabs, WriteCheck } from './types';
 
-const { isDeepStrictEqual, inspect } = require('node:util');
-const { focus } = require('./tabs');
-const { expectEventually, StopRetrying } = require('./eventually');
-const { watchErrors, describeEntry } = require('./watch');
+const show = (value: unknown): string => inspect(value, { depth: 4, breakLength: Infinity });
 
-const show = (value) => inspect(value, { depth: 4, breakLength: Infinity });
-
-function requireCallbacks(name, options, keys) {
+function requireCallbacks(name: string, options: object, keys: string[]): void {
   for (const key of keys) {
-    if (typeof options[key] !== 'function') {
+    if (typeof (options as Record<string, unknown>)[key] !== 'function') {
       throw new TypeError(`${name}: option "${key}" must be a function`);
     }
   }
 }
 
-function pagesOf(name, tabs) {
+function pagesOf(name: string, tabs: TwoTabs | undefined): TwoTabs {
   if (!tabs || !tabs.a || !tabs.b) {
     throw new TypeError(`${name}: first argument must be { a, b } (two pages in one BrowserContext)`);
   }
   return tabs;
 }
 
-// settle() waits for refetches that are already under way when tab B shows
-// the change, so it gives up sooner than a flush after a write would.
+// settle() waits for refetches already under way, so it gives up sooner than a flush after a write.
 const SETTLE_TIMEOUT = 2000;
 
 /**
- * Starts recording tab B's requests from the action on, so the write check
- * can wait for the refetches set off by focus() and storage events to finish
- * first, and report the errors they produced. Without the wait, a late 401
- * from B refreshing its session lands in the write check. The recording uses
- * the same watchers and errorOptions as the write check.
+ * Records tab B from the action on, so the write check first waits out the refetches focus() and
+ * storage events set off; otherwise a late 401 from B's session refresh lands in the write check.
  */
-function trackRefetches(b, options) {
+function trackRefetches(b: Page, options: WriteCheck<any>): { settle(): Promise<ErrorEntry[]>; stop(): void } {
   if (!options.writeInB) return { settle: async () => [], stop() {} };
   const tracker = watchErrors(b, options.errorOptions);
   return {
@@ -47,7 +43,7 @@ function trackRefetches(b, options) {
 }
 
 /** Runs `body(refetches)` with B's requests tracked from the action on. */
-async function withRefetchTracking(b, options, body) {
+async function withRefetchTracking<T>(b: Page, options: WriteCheck<any>, body: (refetches: ReturnType<typeof trackRefetches>) => Promise<T>): Promise<T> {
   const refetches = trackRefetches(b, options);
   try {
     return await body(refetches);
@@ -56,19 +52,13 @@ async function withRefetchTracking(b, options, body) {
   }
 }
 
-const describeAll = (entries) => entries.map((entry) => `  - ${describeEntry(entry)}`).join('\n');
+const describeAll = (entries: ErrorEntry[]): string => entries.map((entry) => `  - ${describeEntry(entry)}`).join('\n');
 
-/**
- * Checks the errors tab B produced while catching up with the change (as
- * `settled`, from settle()), then runs `writeInB(b, expected)` while
- * recording failed requests and GraphQL errors in tab B. Fails if the
- * callback throws, or if B produced errors, before or during the write, that
- * `errorsShown(b, entries)` does not confirm the UI displayed.
- */
-async function checkWrite(name, b, options, expected, failed, settled) {
+/** Fails on a throwing writeInB, or on errors from B's catch-up or write that errorsShown does not confirm. */
+async function checkWrite<T>(name: string, b: Page, options: WriteCheck<T>, expected: T, failed: string, settled: ErrorEntry[]): Promise<void> {
   const { writeInB, errorsShown, errorOptions, flush } = options;
-  const isShown = async (entries) => entries.length === 0 || Boolean(errorsShown && (await errorsShown(b, entries)));
-  const parts = [];
+  const isShown = async (entries: ErrorEntry[]): Promise<boolean> => entries.length === 0 || Boolean(errorsShown && (await errorsShown(b, entries)));
+  const parts: string[] = [];
   if (!(await isShown(settled))) {
     parts.push(
       `${name}: tab B produced ${settled.length} error(s) while catching up with the change that the UI did not show:\n${describeAll(settled)}`,
@@ -77,9 +67,9 @@ async function checkWrite(name, b, options, expected, failed, settled) {
 
   const watcher = watchErrors(b, errorOptions);
   await watcher.ready;
-  let writeError;
+  let writeError: any;
   try {
-    await writeInB(b, expected);
+    await writeInB!(b, expected);
   } catch (error) {
     writeError = error;
   }
@@ -95,12 +85,14 @@ async function checkWrite(name, b, options, expected, failed, settled) {
   throw new Error(parts.join('\n'), { cause: writeError });
 }
 
-/**
- * Shared shape of contextSwitchPropagates and roleChangePropagates:
- * act in A, confirm A changed, focus B, wait for B to report the same value,
- * then optionally check a write from B.
- */
-async function propagates(name, noun, tabs, options, { act, read, expected }) {
+/** Act in A, confirm A changed, focus B, wait for B to report the same value, then check a write from B. */
+async function propagates<T>(
+  name: string,
+  noun: string,
+  tabs: TwoTabs,
+  options: WriteCheck<T>,
+  { act, read, expected }: { act: (page: Page, value: T) => unknown; read: (page: Page) => T | Promise<T>; expected: T },
+): Promise<{ before: T; after: T }> {
   const { a, b } = pagesOf(name, tabs);
   const timeout = options.timeout ?? 5000;
 
@@ -119,7 +111,7 @@ async function propagates(name, noun, tabs, options, { act, read, expected }) {
     await focus(b);
     let last = before;
     let readSucceeded = false;
-    let readFailure; // the error from the latest read of B, if that read threw
+    let readFailure: any; // the error from the latest read of B, if that read threw
     await expectEventually(
       b,
       async (page) => {
@@ -137,9 +129,8 @@ async function propagates(name, noun, tabs, options, { act, read, expected }) {
       },
       { timeout },
     ).catch((error) => {
-      // Built here rather than via `message` so it names the last value B
-      // reported, or why reading B failed. A last attempt cut off by the
-      // deadline is only a read failure if no read of B ever came back.
+      // Names B's last value or why reading B failed; a cut-off last attempt is a read failure
+      // only if no read of B ever came back.
       if (readFailure || !readSucceeded) {
         const cause = readFailure ? readFailure.message || String(readFailure) : 'it was still running when the time ran out';
         throw new Error(
@@ -161,22 +152,8 @@ async function propagates(name, noun, tabs, options, { act, read, expected }) {
   return { before, after: expected };
 }
 
-/**
- * Switch the workspace / organization / project in tab A and check that
- * tab B follows.
- *
- * options:
- *   switchTo(page, target)   performs the switch in a tab
- *   currentContext(page)     returns the context a tab shows (compared deeply)
- *   target                   the context to switch to
- *   writeInB(page, target)   optional: write from B, throw if it did not land in target
- *   errorsShown(page, list)  optional: return true if B displays the errors recorded after the
- *                            switch (its refetches, then the write)
- *   flush                    optional: flush() options (quiet, timeout, ignore, onFlushTimeout)
- *                            for waiting on B's refetches and the write's requests
- *   timeout                  ms to wait for B (default 5000)
- */
-async function contextSwitchPropagates(tabs, options = {}) {
+/** Switch the workspace, organization or project in tab A and check that tab B follows. */
+export async function contextSwitchPropagates<C>(tabs: TwoTabs, options: ContextSwitchOptions<C> = {} as ContextSwitchOptions<C>): Promise<{ before: C; after: C }> {
   const name = 'contextSwitchPropagates';
   requireCallbacks(name, options, ['switchTo', 'currentContext']);
   if (!('target' in options)) throw new TypeError(`${name}: option "target" is required`);
@@ -187,21 +164,8 @@ async function contextSwitchPropagates(tabs, options = {}) {
   });
 }
 
-/**
- * Change the user's role or permissions through tab A and check that tab B
- * follows.
- *
- * options:
- *   changeRole(page, role)   performs the change (in tab A)
- *   currentRole(page)        returns the role a tab acts with (compared deeply)
- *   role                     the new role
- *   writeInB(page, role)     optional: write from B under the new role, throw on a wrong outcome
- *   errorsShown(page, list)  optional, as above
- *   flush                    optional: flush() options (quiet, timeout, ignore, onFlushTimeout)
- *                            for waiting on B's refetches and the write's requests
- *   timeout                  ms to wait for B (default 5000)
- */
-async function roleChangePropagates(tabs, options = {}) {
+/** Change the user's role or permissions through tab A and check that tab B follows. */
+export async function roleChangePropagates<R>(tabs: TwoTabs, options: RoleChangeOptions<R> = {} as RoleChangeOptions<R>): Promise<{ before: R; after: R }> {
   const name = 'roleChangePropagates';
   requireCallbacks(name, options, ['changeRole', 'currentRole']);
   if (!('role' in options)) throw new TypeError(`${name}: option "role" is required`);
@@ -212,30 +176,14 @@ async function roleChangePropagates(tabs, options = {}) {
   });
 }
 
-/**
- * Log out in tab A and check that tab B stops acting as logged in.
- *
- * options:
- *   login(page)              optional: logs in through tab A first; tab B is then loaded
- *                            (navigated to A's URL if blank, reloaded otherwise)
- *   logout(page)             logs out in tab A
- *   isLoggedOut(page)        true when a tab shows the logged-out state
- *   writeInB(page)           optional: attempt a write from B, throw if it went through
- *   errorsShown(page, list)  optional, as above. An expected 401, from the attempt or from
- *                            B's refetch of the session, is an error too: show it, or
- *                            leave it out with errorOptions
- *   flush                    optional: flush() options (quiet, timeout, ignore, onFlushTimeout)
- *                            for waiting on B's refetches and the write's requests
- *   timeout                  ms to wait for B (default 5000)
- */
-async function logoutPropagates(tabs, options = {}) {
+/** Log out in tab A and check that tab B stops acting as logged in. An expected 401 counts as an error too. */
+export async function logoutPropagates(tabs: TwoTabs, options: LogoutOptions = {} as LogoutOptions): Promise<void> {
   const name = 'logoutPropagates';
   requireCallbacks(name, options, ['logout', 'isLoggedOut']);
   const { a, b } = pagesOf(name, tabs);
   const timeout = options.timeout ?? 5000;
-  // Strictly true or false: a stray undefined (a forgotten `return`) would
-  // otherwise read as "logged out" and pass the scenario.
-  const isLoggedOut = async (page) => {
+  // Strictly a boolean: a forgotten `return` would otherwise read as logged out and pass.
+  const isLoggedOut = async (page: Page): Promise<boolean> => {
     const value = await options.isLoggedOut(page);
     if (typeof value !== 'boolean') {
       throw new StopRetrying(`${name}: isLoggedOut() must return true or false, got ${show(value)}`);
@@ -268,9 +216,7 @@ async function logoutPropagates(tabs, options = {}) {
 
     if (options.writeInB) {
       const settled = await refetches.settle();
-      await checkWrite(name, b, options, { loggedOut: true }, 'the write check in tab B failed after the logout', settled);
+      await checkWrite(name, b, options, { loggedOut: true as const }, 'the write check in tab B failed after the logout', settled);
     }
   });
 }
-
-module.exports = { contextSwitchPropagates, roleChangePropagates, logoutPropagates };
