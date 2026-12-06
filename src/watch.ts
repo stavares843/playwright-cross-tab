@@ -65,10 +65,117 @@ function makeFlush<E>(label: string, settles: Settle[], collect: () => E[]): (op
   };
 }
 
+/** The page events the watchers listen to, by the argument they carry. */
+interface PageEvents {
+  request: Request;
+  requestfinished: Request;
+  requestfailed: Request;
+  response: Response;
+  websocket: WebSocket;
+}
+
+const subscribers: { [K in keyof PageEvents]: (page: Page, handler: (arg: PageEvents[K]) => void) => () => void } = {
+  request: (page, handler) => (page.on('request', handler), () => page.off('request', handler)),
+  requestfinished: (page, handler) => (page.on('requestfinished', handler), () => page.off('requestfinished', handler)),
+  requestfailed: (page, handler) => (page.on('requestfailed', handler), () => page.off('requestfailed', handler)),
+  response: (page, handler) => (page.on('response', handler), () => page.off('response', handler)),
+  websocket: (page, handler) => (page.on('websocket', handler), () => page.off('websocket', handler)),
+};
+
+/** Subscribes to `event` for arguments whose URL passes `urlFilter`; returns the unsubscribe. */
+function listen<K extends keyof PageEvents>(
+  page: Page,
+  event: K,
+  urlFilter: UrlFilter | undefined,
+  handler: (arg: PageEvents[K]) => void,
+): () => void {
+  return subscribers[event](page, (arg) => {
+    if (matches(urlFilter, arg.url())) handler(arg);
+  });
+}
+
 interface FlushState {
   flush: ResolvedFlush;
   lastActivity: number;
   lastUrl?: string;
+}
+
+/**
+ * Tracks requests passing urlFilter and response bodies still being parsed, so quiet() can wait
+ * until none are in flight and nothing happened for `flush.quiet` ms.
+ */
+function createActivityTracker(page: Page, urlFilter: UrlFilter | undefined, { requests = true }: { requests?: boolean } = {}) {
+  const pending = new Map<Promise<unknown>, Request>(); // body being read -> its request
+  const live = new Set<Request>();
+  // One per running flush(): its own ignore rules and the time of the last activity it cares about.
+  const flushes = new Set<FlushState>();
+  const touch = (request?: Request): void => {
+    const now = Date.now();
+    for (const f of flushes) {
+      if (ignoredByFlush(request, f.flush)) continue;
+      f.lastActivity = now;
+      if (request) f.lastUrl = request.url();
+    }
+  };
+  const settled = (request: Request) => {
+    if (live.delete(request)) touch(request);
+  };
+  const unsubscribe = requests
+    ? [
+        listen(page, 'request', urlFilter, (request) => {
+          live.add(request);
+          touch(request);
+        }),
+        listen(page, 'requestfinished', undefined, settled),
+        listen(page, 'requestfailed', undefined, settled),
+      ]
+    : [];
+
+  return {
+    touch,
+    track(promise: Promise<unknown>, request: Request): void {
+      pending.set(promise, request);
+      touch(request);
+      promise
+        .finally(() => {
+          pending.delete(promise);
+          touch(request);
+        })
+        // A rejection here is a bug in the watcher, not news for the page.
+        .catch(() => {});
+    },
+    /** Resolves with the URLs still pending when `flush.timeout` ran out, or [] once quiet. */
+    async quiet(flush: ResolvedFlush): Promise<string[]> {
+      const { quiet, timeout } = flush;
+      const state: FlushState = { flush, lastActivity: Date.now() };
+      const waitedFor = () => {
+        const busy = [...live, ...pending.values()].filter((request) => !ignoredByFlush(request, flush));
+        return [...new Set(busy)];
+      };
+      flushes.add(state);
+      try {
+        const deadline = Date.now() + timeout;
+        for (;;) {
+          const now = Date.now();
+          const busy = waitedFor();
+          if (busy.length === 0 && now - state.lastActivity >= quiet) return [];
+          if (now >= deadline) {
+            if (busy.length > 0) return busy.map((request) => (request ? request.url() : '(response body)'));
+            // Nothing in flight, but requests kept starting (a poll), so the page never went quiet.
+            if (!state.lastUrl) return [];
+            return [`${state.lastUrl} (finished, but requests kept the page from going quiet for ${quiet}ms)`];
+          }
+          // A real timer: Playwright delivers page events through the event loop, which microtasks would starve.
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+      } finally {
+        flushes.delete(state);
+      }
+    },
+    stop(): void {
+      for (const off of unsubscribe.splice(0)) off();
+    },
+  };
 }
 
 /** What createWatcher hands to a watcher's attach function. */
@@ -95,60 +202,19 @@ interface Internal<E extends ErrorEntry> {
   settle: Settle;
 }
 
-/**
- * Tracks requests passing urlFilter and response bodies still being parsed, so flush() can wait for
- * quiet. attach may return { ready, stop }: setup flush() waits for first, and cleanup for stop().
- */
+/** attach may return { ready, stop }: setup flush() waits for first, and cleanup for stop(). */
 function createWatcher<E extends ErrorEntry>(
   page: Page,
-  { label, urlFilter, ignore, requests = true }: WatcherConfig<E>,
+  { label, urlFilter, ignore, requests }: WatcherConfig<E>,
   attach: (hooks: Hooks<E>) => { ready?: Promise<void>; stop?: () => void } | undefined | void,
 ): Internal<E> {
   const entries: E[] = [];
   const unreadable: GraphQLErrorEntry[] = [];
-  const pending = new Map<Promise<unknown>, Request>(); // body being read -> its request
-  const live = new Set<Request>();
-  const listeners: [string, (arg: any) => void][] = [];
-  // One per running flush(): its own ignore rules and the time of the last activity it cares about.
-  const flushes = new Set<FlushState>();
   // Errors thrown by the caller's `ignore` callback. flush() reports them.
   const callbackErrors: { error: unknown; entry: ErrorEntry }[] = [];
   let stopped = false;
-  const subscribe = (event: string, handler: (arg: any) => void): void => {
-    page.on(event as 'request', handler);
-    listeners.push([event, handler]);
-  };
-  const touch = (request?: Request): void => {
-    const now = Date.now();
-    for (const f of flushes) {
-      if (ignoredByFlush(request, f.flush)) continue;
-      f.lastActivity = now;
-      if (request) f.lastUrl = request.url();
-    }
-  };
-  if (requests) {
-    subscribe('request', (request: Request) => {
-      if (!matches(urlFilter, request.url())) return;
-      live.add(request);
-      touch(request);
-    });
-    const settle = (request: Request) => {
-      if (live.delete(request)) touch(request);
-    };
-    subscribe('requestfinished', settle);
-    subscribe('requestfailed', settle);
-  }
-  const track = (promise: Promise<unknown>, request: Request): void => {
-    pending.set(promise, request);
-    touch(request);
-    promise
-      .finally(() => {
-        pending.delete(promise);
-        touch(request);
-      })
-      // A rejection here is a bug in the watcher, not news for the page.
-      .catch(() => {});
-  };
+  const activity = createActivityTracker(page, urlFilter, { requests });
+  const unsubscribe: (() => void)[] = [];
   /** A throwing ignore(entry) keeps the entry, and flush() reports the throw instead of an uncaught error. */
   const ignored = (entry: E): boolean => {
     if (!ignore) return false;
@@ -168,68 +234,35 @@ function createWatcher<E extends ErrorEntry>(
     }
     if (stopped) return;
     entries.push(entry);
-    touch(request);
+    activity.touch(request);
   };
-  const on = (event: string, handler: (arg: any) => void): void => {
-    subscribe(event, (arg: { url(): string }) => {
-      if (matches(urlFilter, arg.url())) handler(arg);
-    });
+  const on = (event: keyof PageEvents, handler: (arg: any) => void): void => {
+    unsubscribe.push(listen(page, event, urlFilter, handler));
   };
-  const attached = attach({ on, track, touch, record }) || {};
+  const attached = attach({ on, track: activity.track, touch: activity.touch, record }) || {};
   const ready = attached.ready || Promise.resolve();
   // A failed setup is reported by flush(); this only keeps it from being unhandled.
   ready.catch(() => {});
 
-  /** Waits like flush(); resolves with the URLs still pending on a timeout. */
-  async function settleDown(flush: ResolvedFlush): Promise<string[]> {
-    const stuck = await waitQuiet(flush);
-    throwCallbackErrors();
-    return stuck;
-  }
-
-  async function waitQuiet(flush: ResolvedFlush): Promise<string[]> {
+  /** Waits like flush() and reports a throwing ignore; resolves with the URLs still pending on a timeout. */
+  async function settle(flush: ResolvedFlush): Promise<string[]> {
     await ready.catch((error: unknown) => {
       throw new Error(`${label}: setup failed: ${errorMessage(error)}`, { cause: error });
     });
-    const { quiet, timeout } = flush;
-    const state: FlushState = { flush, lastActivity: Date.now() };
-    const waitedFor = () => {
-      const requests = [...live, ...pending.values()].filter((request) => !ignoredByFlush(request, flush));
-      return [...new Set(requests)];
-    };
-    flushes.add(state);
-    try {
-      const deadline = Date.now() + timeout;
-      for (;;) {
-        const now = Date.now();
-        const busy = waitedFor();
-        if (busy.length === 0 && now - state.lastActivity >= quiet) return [];
-        if (now >= deadline) {
-          if (busy.length > 0) return busy.map((request) => (request ? request.url() : '(response body)'));
-          // Nothing in flight, but requests kept starting (a poll), so the page never went quiet.
-          if (!state.lastUrl) return [];
-          return [`${state.lastUrl} (finished, but requests kept the page from going quiet for ${quiet}ms)`];
-        }
-        // A real timer: Playwright delivers page events through the event loop, which microtasks would starve.
-        await new Promise((resolve) => setTimeout(resolve, 25));
-      }
-    } finally {
-      flushes.delete(state);
+    const stuck = await activity.quiet(flush);
+    if (callbackErrors.length > 0) {
+      const [{ error, entry }] = callbackErrors;
+      const more = callbackErrors.length > 1 ? ` (and ${callbackErrors.length - 1} more)` : '';
+      callbackErrors.length = 0;
+      throw new Error(
+        `${label}: the ignore callback threw on ${describe(entry)}: ${errorMessage(error)}${more}. The entry was kept.`,
+        { cause: error },
+      );
     }
+    return stuck;
   }
 
-  function throwCallbackErrors(): void {
-    if (callbackErrors.length === 0) return;
-    const [{ error, entry }] = callbackErrors;
-    const more = callbackErrors.length > 1 ? ` (and ${callbackErrors.length - 1} more)` : '';
-    callbackErrors.length = 0;
-    throw new Error(
-      `${label}: the ignore callback threw on ${describe(entry)}: ${errorMessage(error)}${more}. The entry was kept.`,
-      { cause: error },
-    );
-  }
-
-  const flush = makeFlush(label, [settleDown], () => entries.slice());
+  const flush = makeFlush(label, [settle], () => entries.slice());
   const watcher: Watcher<E> = {
     get entries() {
       return entries.slice();
@@ -249,8 +282,8 @@ function createWatcher<E extends ErrorEntry>(
     },
     stop() {
       stopped = true;
-      for (const [event, handler] of listeners) page.off(event as 'request', handler);
-      listeners.length = 0;
+      activity.stop();
+      for (const off of unsubscribe.splice(0)) off();
       if (attached.stop) attached.stop();
     },
     /** Throws if anything was recorded, unless `shown` confirms the UI displays it. */
@@ -258,7 +291,7 @@ function createWatcher<E extends ErrorEntry>(
       await assertNone(page, label, await flush(options.flush), options, unreadable.slice());
     },
   };
-  return { watcher, settle: settleDown };
+  return { watcher, settle };
 }
 
 /** The entries, or none if `shown` confirms the page displays them. */
