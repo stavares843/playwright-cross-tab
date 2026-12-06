@@ -82,6 +82,8 @@ export interface GraphQLErrorEntry {
   status: number;
   operationName?: string;
   errors: Array<{ message?: string; [key: string]: unknown }>;
+  /** Set when the body could not be read; `errors` then holds one "body unavailable" message. */
+  bodyUnavailable?: true;
 }
 export type ErrorEntry = HttpErrorEntry | NetworkErrorEntry | GraphQLErrorEntry;
 
@@ -101,6 +103,11 @@ export interface FlushOptions {
 
 export interface Watcher<E extends ErrorEntry = ErrorEntry> {
   readonly entries: E[];
+  /**
+   * GraphQL responses with a status below 400 whose body could not be read,
+   * so they could not be checked for errors. Always empty for watchFailedRequests.
+   */
+  readonly unreadable: GraphQLErrorEntry[];
   /**
    * Waits until no watched request is in flight, every response body is read
    * and the page has been quiet for `quiet` ms, or until `timeout`.

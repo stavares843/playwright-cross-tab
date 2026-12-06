@@ -181,6 +181,41 @@ test.describe('watchers', () => {
     expect(entry.errors[0].message).toBe('Unknown operation Nope');
   });
 
+  test('watchGraphQLErrors records a failing response whose body cannot be read', async ({ page, app }) => {
+    await page.goto(app.url());
+    // A proxy error page sent with a JSON content type.
+    await page.route('**/graphql', (route) =>
+      route.fulfill({ status: 502, contentType: 'application/json', body: '<html>Bad gateway</html>' }),
+    );
+    const gql = watchGraphQLErrors(page);
+    await page.evaluate(() =>
+      fetch('/graphql', { method: 'POST', body: JSON.stringify({ operationName: 'Notes' }) }).catch(() => {}),
+    );
+    const [entry] = await gql.flush();
+    expect(entry).toMatchObject({ kind: 'graphql', status: 502, operationName: 'Notes', bodyUnavailable: true });
+    expect(entry.errors[0].message).toMatch(/^body unavailable: /);
+    expect(gql.unreadable).toEqual([]);
+  });
+
+  test('watchGraphQLErrors keeps an unreadable 200 aside and lists it on failure', async ({ page, app }) => {
+    await page.goto(app.url());
+    await page.route('**/graphql', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: 'not json' }),
+    );
+    const gql = watchGraphQLErrors(page);
+    await page.evaluate(() =>
+      fetch('/graphql', { method: 'POST', body: JSON.stringify({ operationName: 'Notes' }) }).catch(() => {}),
+    );
+    expect(await gql.flush()).toEqual([]);
+    expect(gql.unreadable).toEqual([expect.objectContaining({ status: 200, operationName: 'Notes', bodyUnavailable: true })]);
+
+    await page.route('**/graphql', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: '{"errors":[{"message":"Boom"}]}' }),
+    );
+    await page.evaluate(() => fetch('/graphql', { method: 'POST', body: '{}' }));
+    await expect(gql.expectNone()).rejects.toThrow(/Boom[\s\S]*Also 1 GraphQL response\(s\) with an unreadable body/);
+  });
+
   test('expectNone accepts errors the UI shows', async ({ page, app }) => {
     await page.goto(app.url('fixed'));
     await app.login(page);

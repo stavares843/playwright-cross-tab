@@ -125,6 +125,11 @@ await errors.expectNone({
   `errors` array, whatever the HTTP status. GraphQL servers usually answer
   200 with `errors`, so a status check alone misses them. It looks at URLs
   containing `graphql` by default and handles batched (array) responses.
+  When a JSON response's body cannot be read (the page navigated, or it is
+  not valid JSON), a status of 400 or above is recorded with
+  `bodyUnavailable: true`. Below 400 it is not an error by itself, so it goes
+  to the watcher's `unreadable` list instead, and is listed when
+  `expectNone()` fails.
 - Both take `urlFilter` (string, RegExp or function) and `ignore(entry)`.
 
 Every watcher has `entries`, `flush()`, `clear()`, `stop()` and
