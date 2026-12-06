@@ -52,7 +52,8 @@ npm install --save-dev playwright-cross-tab
 `@playwright/test` is a peer dependency (1.40 or later). The test suite runs
 against 1.65 on Node 20, 22 and 24; older Playwright versions in the peer
 range are expected to work but are not tested. Node 20 or later (Playwright
-1.65 itself requires Node 20).
+1.65 itself requires Node 20). The package is written in TypeScript and ships
+types for both `import` and `require`.
 
 ## The `tabs` fixture
 
@@ -425,6 +426,14 @@ The test suite runs every scenario against each mode: they pass on `fixed`,
   waited for).
 - Deciding whether an error was "shown" is up to your `errorsShown` callback;
   the package cannot tell on its own.
+
+## Contributing
+
+The source is TypeScript in `src/`, compiled to `dist/` by `npm run build`.
+`npm test` builds, type-checks the specs and runs them with Playwright, which
+loads the `.ts` specs itself. The demo app in `test/demo` stays plain
+JavaScript: the browser loads its page script as is, and `npm run demo` starts
+its server with plain `node`.
 
 ## License
 
