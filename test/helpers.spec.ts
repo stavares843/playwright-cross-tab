@@ -439,6 +439,17 @@ test.describe('watchers', () => {
     await failed.flush({ ignore: (url) => new URL(url).pathname === '/poll', onFlushTimeout: 'throw' });
   });
 
+  test('flush({ ignore }) is not held up by network failures of the requests it ignores', async ({ page, app }) => {
+    await page.goto(app.url());
+    await page.route('**/flaky', (route) => route.abort('failed'));
+    await page.evaluate(() => setInterval(() => fetch('/flaky').catch(() => {}), 100));
+    const failed = watchFailedRequests(page, { urlFilter: '/flaky' });
+    const started = Date.now();
+    const entries = await failed.flush({ ignore: '/flaky' });
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(entries[0]).toMatchObject({ kind: 'network', failure: expect.stringMatching(/ERR_FAILED/) });
+  });
+
   test('a flush that times out warns with the pending URLs by default', async ({ page, app }) => {
     await page.goto(app.url());
     const errors = watchErrors(page);

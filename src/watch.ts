@@ -294,6 +294,7 @@ export function watchFailedRequests(page: Page, options: FailedRequestOptions = 
       if (!includeAborted && ABORTED.test(failure)) return;
       const entry: NetworkErrorEntry = { kind: 'network', url: request.url(), method: request.method(), failure };
       if (ignored(ignore, entry)) return;
+      requestOf.set(entry, request);
       record(entry);
     });
   });
