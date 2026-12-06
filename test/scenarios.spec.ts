@@ -163,6 +163,18 @@ test.describe('contextSwitchPropagates', () => {
     }
   });
 
+  test('tab B\'s refetch watcher is set up before tab A acts', async ({ tabs, app }) => {
+    await openBoth(tabs, app, 'fixed');
+    let wrappedWhenActing: boolean | undefined;
+    const switchTo = async (page: Page, target: string) => {
+      // watchWebSockets' setup wraps the page's WebSocket class.
+      wrappedWhenActing = await tabs.b.evaluate(() => WebSocket.name === 'Watched');
+      await app.switchTo(page, target);
+    };
+    await contextSwitchPropagates(tabs, { ...options(app), switchTo, errorOptions: { websocket: true } });
+    expect(wrappedWhenActing).toBe(true);
+  });
+
   test('a tab B that polls does not hold the write check up when the poll is left out with flush.ignore', async ({ tabs, app }) => {
     await openBoth(tabs, app, 'fixed');
     await tabs.b.evaluate(() => setInterval(() => fetch('/status/200?poll'), 200));

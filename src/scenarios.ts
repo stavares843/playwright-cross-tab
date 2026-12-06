@@ -31,9 +31,15 @@ const SETTLE_TIMEOUT = 2000;
  * Records tab B from the action on, so the write check first waits out the refetches focus() and
  * storage events set off; otherwise a late 401 from B's session refresh lands in the write check.
  */
-function trackRefetches(b: Page, options: WriteCheck<any>): { settle(): Promise<ErrorEntry[]>; stop(): void } {
+async function trackRefetches(b: Page, options: WriteCheck<any>): Promise<{ settle(): Promise<ErrorEntry[]>; stop(): void }> {
   if (!options.writeInB) return { settle: async () => [], stop() {} };
   const tracker = watchErrors(b, options.errorOptions);
+  try {
+    await tracker.ready;
+  } catch (error) {
+    tracker.stop();
+    throw error;
+  }
   return {
     async settle() {
       const entries = await tracker.flush({ timeout: SETTLE_TIMEOUT, ...options.flush });
@@ -45,8 +51,8 @@ function trackRefetches(b: Page, options: WriteCheck<any>): { settle(): Promise<
 }
 
 /** Runs `body(refetches)` with B's requests tracked from the action on. */
-async function withRefetchTracking<T>(b: Page, options: WriteCheck<any>, body: (refetches: ReturnType<typeof trackRefetches>) => Promise<T>): Promise<T> {
-  const refetches = trackRefetches(b, options);
+async function withRefetchTracking<T>(b: Page, options: WriteCheck<any>, body: (refetches: Awaited<ReturnType<typeof trackRefetches>>) => Promise<T>): Promise<T> {
+  const refetches = await trackRefetches(b, options);
   try {
     return await body(refetches);
   } finally {
