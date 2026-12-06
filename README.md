@@ -2,6 +2,8 @@
 
 Playwright helpers for testing what happens when one user has two tabs open.
 
+![Terminal animation of playwright-cross-tab running](https://raw.githubusercontent.com/stavares843/playwright-cross-tab/main/docs/playwright-cross-tab.gif)
+
 Most end-to-end tests drive one page. Real users keep the app open in several
 tabs, and those tabs share cookies and localStorage. That is where a class of
 bugs lives that a single-page test never sees:
