@@ -1,7 +1,7 @@
 import { isDeepStrictEqual, inspect } from 'node:util';
 import type { Page } from '@playwright/test';
 import { focus } from './tabs';
-import { expectEventually, StopRetrying } from './eventually';
+import { DEFAULT_TIMEOUT, expectEventually, StopRetrying } from './eventually';
 import { watchErrors, describeEntries, unshownErrors } from './watch';
 import { errorMessage } from './errors';
 import type { ContextSwitchOptions, ErrorEntry, LogoutOptions, RoleChangeOptions, TwoTabs, WriteCheck } from './types';
@@ -27,13 +27,14 @@ function pagesOf(name: string, tabs: TwoTabs | undefined): TwoTabs {
 // settle() waits for refetches already under way, so it gives up sooner than a flush after a write.
 const SETTLE_TIMEOUT = 2000;
 
+type WatchOptions = Pick<WriteCheck<unknown>, 'errorOptions' | 'flush'>;
+
 /**
  * Records tab B from the action on, so the write check first waits out the refetches focus() and
  * storage events set off; otherwise a late 401 from B's session refresh lands in the write check.
  */
-async function trackRefetches(b: Page, options: WriteCheck<any>): Promise<{ settle(): Promise<ErrorEntry[]>; stop(): void }> {
-  if (!options.writeInB) return { settle: async () => [], stop() {} };
-  const tracker = watchErrors(b, options.errorOptions);
+async function trackRefetches(b: Page, { errorOptions, flush }: WatchOptions): Promise<{ settle(): Promise<ErrorEntry[]>; stop(): void }> {
+  const tracker = watchErrors(b, errorOptions);
   try {
     await tracker.ready;
   } catch (error) {
@@ -42,7 +43,7 @@ async function trackRefetches(b: Page, options: WriteCheck<any>): Promise<{ sett
   }
   return {
     async settle() {
-      const entries = await tracker.flush({ timeout: SETTLE_TIMEOUT, ...options.flush });
+      const entries = await tracker.flush({ ...flush, timeout: flush?.timeout ?? SETTLE_TIMEOUT });
       tracker.stop();
       return entries;
     },
@@ -50,19 +51,21 @@ async function trackRefetches(b: Page, options: WriteCheck<any>): Promise<{ sett
   };
 }
 
-/** Runs `body(refetches)` with B's requests tracked from the action on. */
-async function withRefetchTracking<T>(b: Page, options: WriteCheck<any>, body: (refetches: Awaited<ReturnType<typeof trackRefetches>>) => Promise<T>): Promise<T> {
-  const refetches = await trackRefetches(b, options);
-  try {
-    return await body(refetches);
-  } finally {
-    refetches.stop();
-  }
+interface Write<T> {
+  writeInB: NonNullable<WriteCheck<T>['writeInB']>;
+  expected: T;
+  /** What a throwing writeInB means, for the error message. */
+  failed: string;
 }
 
 /** Fails on a throwing writeInB, or on errors from B's catch-up or write that errorsShown does not confirm. */
-async function checkWrite<T>(name: string, b: Page, options: WriteCheck<T>, expected: T, failed: string, settled: ErrorEntry[]): Promise<void> {
-  const { writeInB, errorsShown, errorOptions, flush } = options;
+async function checkWrite<T>(
+  name: string,
+  b: Page,
+  { writeInB, expected, failed }: Write<T>,
+  { errorsShown, errorOptions, flush }: WatchOptions & Pick<WriteCheck<T>, 'errorsShown'>,
+  settled: ErrorEntry[],
+): Promise<void> {
   const parts: string[] = [];
   if ((await unshownErrors(b, settled, errorsShown)).length > 0) {
     parts.push(
@@ -77,7 +80,7 @@ async function checkWrite<T>(name: string, b: Page, options: WriteCheck<T>, expe
   try {
     await watcher.ready;
     try {
-      await writeInB!(b, expected);
+      await writeInB(b, expected);
     } catch (error) {
       threw = true;
       writeError = error;
@@ -102,6 +105,69 @@ async function checkWrite<T>(name: string, b: Page, options: WriteCheck<T>, expe
   throw new Error(parts.join('\n'), { cause: writeError });
 }
 
+/** Changes tab A, focuses B and waits for it to follow, with B's refetches tracked; then checks a write from B. */
+async function runScenario<T>(
+  name: string,
+  b: Page,
+  options: WriteCheck<T>,
+  { changeA, waitForB, expected, failed }: { changeA(): Promise<void>; waitForB(): Promise<void>; expected: T; failed: string },
+): Promise<void> {
+  const { writeInB } = options;
+  const refetches = writeInB ? await trackRefetches(b, options) : undefined;
+  try {
+    await changeA();
+    await focus(b);
+    await waitForB();
+    if (writeInB && refetches) {
+      await checkWrite(name, b, { writeInB, expected, failed }, options, await refetches.settle());
+    }
+  } finally {
+    refetches?.stop();
+  }
+}
+
+/** Waits for tab B to read `expected`, naming B's last value or why reading B failed. */
+async function waitForB<T>(
+  name: string,
+  noun: string,
+  b: Page,
+  { read, before, expected, timeout }: { read: (page: Page) => T | Promise<T>; before: T; expected: T; timeout: number },
+): Promise<void> {
+  let last = before;
+  let readSucceeded = false;
+  let readFailure: unknown; // the error from the latest read of B, if that read threw
+  await expectEventually(
+    b,
+    async (page) => {
+      try {
+        last = await read(page);
+        readSucceeded = true;
+        readFailure = undefined;
+      } catch (error) {
+        readFailure = error;
+        throw error;
+      }
+      if (!isDeepStrictEqual(last, expected)) {
+        throw new Error(`tab B reports ${show(last)}`);
+      }
+    },
+    { timeout },
+  ).catch((error) => {
+    // A cut-off last attempt is a read failure only if no read of B ever came back.
+    if (readFailure || !readSucceeded) {
+      const cause = readFailure ? errorMessage(readFailure) : 'it was still running when the time ran out';
+      throw new Error(
+        `${name}: tab A changed ${noun} to ${show(expected)}, but reading tab B failed: ${cause} (waited ${timeout}ms)`,
+        { cause: readFailure || error },
+      );
+    }
+    throw new Error(
+      `${name}: tab A changed ${noun} to ${show(expected)} but tab B still reports ${show(last)} (waited ${timeout}ms)`,
+      { cause: error },
+    );
+  });
+}
+
 /** Act in A, confirm A changed, focus B, wait for B to report the same value, then check a write from B. */
 async function propagates<T>(
   name: string,
@@ -111,60 +177,24 @@ async function propagates<T>(
   { act, read, expected }: { act: (page: Page, value: T) => unknown; read: (page: Page) => T | Promise<T>; expected: T },
 ): Promise<{ before: T; after: T }> {
   const { a, b } = pagesOf(name, tabs);
-  const timeout = options.timeout ?? 5000;
+  const timeout = options.timeout ?? DEFAULT_TIMEOUT;
 
   const before = await read(b);
   if (isDeepStrictEqual(before, expected)) {
     throw new Error(`${name}: tab B already reports ${noun} ${show(expected)} before the change; pick a different target`);
   }
 
-  await withRefetchTracking(b, options, async (refetches) => {
-    await act(a, expected);
-    await expectEventually(a, async (page) => isDeepStrictEqual(await read(page), expected), {
-      timeout,
-      message: `${name}: tab A does not report ${noun} ${show(expected)} after the change; check your callbacks`,
-    });
-
-    await focus(b);
-    let last = before;
-    let readSucceeded = false;
-    let readFailure: unknown; // the error from the latest read of B, if that read threw
-    await expectEventually(
-      b,
-      async (page) => {
-        try {
-          last = await read(page);
-          readSucceeded = true;
-          readFailure = undefined;
-        } catch (error) {
-          readFailure = error;
-          throw error;
-        }
-        if (!isDeepStrictEqual(last, expected)) {
-          throw new Error(`tab B reports ${show(last)}`);
-        }
-      },
-      { timeout },
-    ).catch((error) => {
-      // Names B's last value or why reading B failed; a cut-off last attempt is a read failure
-      // only if no read of B ever came back.
-      if (readFailure || !readSucceeded) {
-        const cause = readFailure ? errorMessage(readFailure) : 'it was still running when the time ran out';
-        throw new Error(
-          `${name}: tab A changed ${noun} to ${show(expected)}, but reading tab B failed: ${cause} (waited ${timeout}ms)`,
-          { cause: readFailure || error },
-        );
-      }
-      throw new Error(
-        `${name}: tab A changed ${noun} to ${show(expected)} but tab B still reports ${show(last)} (waited ${timeout}ms)`,
-        { cause: error },
-      );
-    });
-
-    if (options.writeInB) {
-      const settled = await refetches.settle();
-      await checkWrite(name, b, options, expected, `the write in tab B did not target ${show(expected)}`, settled);
-    }
+  await runScenario(name, b, options, {
+    async changeA() {
+      await act(a, expected);
+      await expectEventually(a, async (page) => isDeepStrictEqual(await read(page), expected), {
+        timeout,
+        message: `${name}: tab A does not report ${noun} ${show(expected)} after the change; check your callbacks`,
+      });
+    },
+    waitForB: () => waitForB(name, noun, b, { read, before, expected, timeout }),
+    expected,
+    failed: `the write in tab B did not target ${show(expected)}`,
   });
   return { before, after: expected };
 }
@@ -198,7 +228,7 @@ export async function logoutPropagates(tabs: TwoTabs, options: LogoutOptions): P
   const name = 'logoutPropagates';
   requireCallbacks(name, options, ['logout', 'isLoggedOut']);
   const { a, b } = pagesOf(name, tabs);
-  const timeout = options.timeout ?? 5000;
+  const timeout = options.timeout ?? DEFAULT_TIMEOUT;
   // Strictly a boolean: a forgotten `return` would otherwise read as logged out and pass.
   const isLoggedOut = async (page: Page): Promise<boolean> => {
     const value = await options.isLoggedOut(page);
@@ -218,22 +248,21 @@ export async function logoutPropagates(tabs: TwoTabs, options: LogoutOptions): P
     message: `${name}: tab B is not logged in before the logout, so the test proves nothing`,
   });
 
-  await withRefetchTracking(b, options, async (refetches) => {
-    await options.logout(a);
-    await expectEventually(a, isLoggedOut, {
-      timeout,
-      message: `${name}: tab A does not show the logged-out state after logout(); check your callbacks`,
-    });
-
-    await focus(b);
-    await expectEventually(b, isLoggedOut, {
-      timeout,
-      message: `${name}: tab A logged out but tab B still acts as logged in`,
-    });
-
-    if (options.writeInB) {
-      const settled = await refetches.settle();
-      await checkWrite(name, b, options, { loggedOut: true as const }, 'the write check in tab B failed after the logout', settled);
-    }
+  await runScenario(name, b, options, {
+    async changeA() {
+      await options.logout(a);
+      await expectEventually(a, isLoggedOut, {
+        timeout,
+        message: `${name}: tab A does not show the logged-out state after logout(); check your callbacks`,
+      });
+    },
+    async waitForB() {
+      await expectEventually(b, isLoggedOut, {
+        timeout,
+        message: `${name}: tab A logged out but tab B still acts as logged in`,
+      });
+    },
+    expected: { loggedOut: true as const },
+    failed: 'the write check in tab B failed after the logout',
   });
 }

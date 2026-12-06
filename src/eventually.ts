@@ -2,6 +2,9 @@ import type { Page } from '@playwright/test';
 import type { EventuallyAttempt, EventuallyOptions } from './types';
 import { errorMessage, messageOf } from './errors';
 
+/** The default wait for expectEventually and for each tab in the scenarios. */
+export const DEFAULT_TIMEOUT = 5000;
+
 /** Stops retrying at once, for failures waiting cannot fix. Internal, not public API. */
 export class StopRetrying extends Error {}
 
@@ -25,7 +28,7 @@ export async function expectEventually<T>(
   fn: (page: Page, attempt: EventuallyAttempt) => T | Promise<T>,
   options: EventuallyOptions = {},
 ): Promise<T> {
-  const { timeout = 5000, interval = 100, message } = options;
+  const { timeout = DEFAULT_TIMEOUT, interval = 100, message } = options;
   const once = !(timeout > 0);
   const deadline = Date.now() + timeout;
   let lastError: unknown;
