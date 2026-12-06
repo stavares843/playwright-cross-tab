@@ -194,6 +194,6 @@ module.exports = { startServer, WORKSPACES };
 if (require.main === module) {
   startServer(Number(process.env.PORT) || 3000).then(({ url }) => {
     console.log(`Demo notes app on ${url}  (log in as sam@example.com / password)`);
-    console.log(`Modes: ${url}/?mode=fixed  ?mode=focus-only  ?mode=buggy  ?mode=stale-write  ?mode=stale-logout`);
+    console.log(`Modes: ${url}/?mode=fixed  ?mode=focus-only  ?mode=buggy  ?mode=stale-write  ?mode=stale-logout  ?mode=broadcast  ?mode=broadcast-partial`);
   });
 }

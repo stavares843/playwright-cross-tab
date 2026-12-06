@@ -6,11 +6,17 @@
 //               workspace and role it had when it first rendered; ignores errors
 //   stale-logout logs out on screen only: the server session stays valid and
 //               the note form stays on the page, so a write still goes through
+//   broadcast   tells other tabs through a BroadcastChannel (no storage
+//               listener, no refetch on focus); shows errors
+//   broadcast-partial  as broadcast, but only workspace switches are posted on
+//               the channel: role changes and logouts stay in the tab
 (function () {
   const mode = new URLSearchParams(location.search).get('mode') || 'fixed';
+  const broadcasts = mode === 'broadcast' || mode === 'broadcast-partial';
   const listensToStorage = mode === 'fixed' || mode === 'stale-write' || mode === 'stale-logout';
-  const refetchesOnFocus = mode !== 'buggy';
-  const showsErrors = mode === 'fixed' || mode === 'focus-only';
+  const refetchesOnFocus = mode !== 'buggy' && !broadcasts;
+  const showsErrors = mode === 'fixed' || mode === 'focus-only' || broadcasts;
+  const channel = broadcasts ? new BroadcastChannel('notes') : null;
 
   const state = { me: null, workspace: readWorkspace(), notes: [], error: '' };
   let form = null; // { workspace, role } as captured by the note form
@@ -21,6 +27,13 @@
   function writeWorkspace(ws) {
     localStorage.setItem('ws', ws);
     document.cookie = 'ws=' + ws + '; path=/';
+  }
+  // Tells the other tabs what changed. The workspace travels in the message,
+  // so the receiving tab does not depend on when localStorage catches up.
+  function announce(kind, workspace) {
+    if (!channel) return;
+    if (mode === 'broadcast-partial' && kind !== 'workspace') return;
+    channel.postMessage({ kind, workspace });
   }
   function escape(text) {
     return String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -131,12 +144,15 @@
     const id = event.target.id;
     if (id === 'switch') {
       state.error = '';
-      writeWorkspace(document.getElementById('ws-select').value);
+      const workspace = document.getElementById('ws-select').value;
+      writeWorkspace(workspace);
+      announce('workspace', workspace);
       await sync();
     } else if (id === 'role') {
       try {
         await gql('SetRole', { role: event.target.dataset.role });
         localStorage.setItem('authVersion', String(Date.now()));
+        announce('role');
         await sync();
       } catch (error) {
         report(error);
@@ -145,12 +161,19 @@
       if (mode === 'stale-logout') localStorage.setItem('loggedOut', '1');
       else await fetch('/api/logout', { method: 'POST' });
       localStorage.setItem('authVersion', String(Date.now()));
+      announce('logout');
       state.me = null;
       render();
     }
   });
 
   if (listensToStorage) window.addEventListener('storage', () => sync());
+  if (channel) {
+    channel.addEventListener('message', (event) => {
+      if (event.data && event.data.workspace) writeWorkspace(event.data.workspace);
+      sync();
+    });
+  }
   if (refetchesOnFocus) {
     window.addEventListener('focus', () => sync());
     document.addEventListener('visibilitychange', () => {

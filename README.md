@@ -374,10 +374,13 @@ picks its behaviour:
 | `buggy` | no | no |
 | `stale-write` | on screen, but the note form keeps the workspace and role it first rendered with | no |
 | `stale-logout` | on screen, but logout never ends the server session and the note form stays, so a write still goes through | no |
+| `broadcast` | BroadcastChannel messages only (no storage listener, no refetch on focus) | yes |
+| `broadcast-partial` | BroadcastChannel, but only workspace switches are posted: role changes and logouts stay in their tab | yes |
 
-The test suite runs every scenario against each mode: they pass on `fixed`
-and `focus-only` and fail, with a specific message, on `buggy`,
-`stale-write` and `stale-logout`. Run it by hand with `npm run demo` and open two tabs
+The test suite runs every scenario against each mode: they pass on `fixed`,
+`focus-only` and `broadcast` and fail, with a specific message, on `buggy`,
+`stale-write`, `stale-logout` and, for role changes and logouts,
+`broadcast-partial`. Run it by hand with `npm run demo` and open two tabs
 (log in as `sam@example.com` / `password`).
 
 ## Limits
@@ -389,8 +392,9 @@ and `focus-only` and fail, with a specific message, on `buggy`,
   or `document.hasFocus()` in the other tabs. Apps that only refetch after
   seeing a `hidden` state first will not react. Most check for `visible`,
   which headless pages always report.
-- The demo app syncs through `storage` events and focus. BroadcastChannel
-  also works between pages of one context, but the demo does not exercise it.
+- BroadcastChannel messages reach the other pages of one context, as between
+  real tabs; the demo's `broadcast` modes exercise it. Pages in different
+  contexts do not share a channel, as two browser profiles would not.
 - The watchers see HTTP traffic made by the page, and WebSocket traffic with
   `watchWebSockets` (or `watchErrors({ websocket: true })`). Errors inside
   WebSocket messages are only recorded if your `frame` predicate flags them.

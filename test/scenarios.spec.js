@@ -222,6 +222,70 @@ test.describe('roleChangePropagates', () => {
   });
 });
 
+// The broadcast modes neither listen to storage events nor refetch on focus,
+// so the only way a change reaches tab B is the BroadcastChannel.
+test.describe('BroadcastChannel', () => {
+  const switchOptions = (app) => ({
+    switchTo: app.switchTo,
+    currentContext: app.currentWorkspace,
+    target: 'work',
+    writeInB: writeNoteFrom(app),
+    errorsShown: app.errorsShown,
+    timeout,
+  });
+  const roleOptions = (app) => ({
+    changeRole: app.changeRole,
+    currentRole: app.currentRole,
+    role: 'viewer',
+    writeInB: tryToWriteAsViewer,
+    errorsShown: app.errorsShown,
+    timeout,
+  });
+  const logoutOptions = (app) => ({ login: app.login, logout: app.logout, isLoggedOut: app.isLoggedOut, timeout });
+
+  test('all three scenarios pass when every change is posted on the channel', async ({ tabs, app }) => {
+    await openBoth(tabs, app, 'broadcast');
+    await contextSwitchPropagates(tabs, switchOptions(app));
+    expect(app.state.notes.work).toHaveLength(1);
+    await roleChangePropagates(tabs, roleOptions(app));
+    await expect(tabs.b.getByRole('button', { name: 'Add note' })).toBeHidden();
+  });
+
+  test('logoutPropagates passes when the logout is posted on the channel', async ({ tabs, app }) => {
+    await tabs.a.goto(app.url('broadcast'));
+    await logoutPropagates(tabs, logoutOptions(app));
+  });
+
+  test('the channel is what carries the change: without it tab B never follows', async ({ tabs, app }) => {
+    await tabs.a.addInitScript(() => {
+      BroadcastChannel.prototype.postMessage = function () {};
+    });
+    await openBoth(tabs, app, 'broadcast');
+    await expect(contextSwitchPropagates(tabs, switchOptions(app))).rejects.toThrow(
+      /tab A changed context to 'work' but tab B still reports 'personal'/,
+    );
+  });
+
+  test('broadcast-partial: the workspace switch reaches tab B', async ({ tabs, app }) => {
+    await openBoth(tabs, app, 'broadcast-partial');
+    await contextSwitchPropagates(tabs, switchOptions(app));
+  });
+
+  test('broadcast-partial: fails when the role change is not posted', async ({ tabs, app }) => {
+    await openBoth(tabs, app, 'broadcast-partial');
+    await expect(roleChangePropagates(tabs, roleOptions(app))).rejects.toThrow(
+      /tab A changed role to 'viewer' but tab B still reports 'editor'/,
+    );
+  });
+
+  test('broadcast-partial: fails when the logout is not posted', async ({ tabs, app }) => {
+    await tabs.a.goto(app.url('broadcast-partial'));
+    await expect(logoutPropagates(tabs, logoutOptions(app))).rejects.toThrow(
+      /tab A logged out but tab B still acts as logged in/,
+    );
+  });
+});
+
 test.describe('argument checks', () => {
   test('missing callbacks are reported by name', async ({ tabs }) => {
     await expect(contextSwitchPropagates(tabs, { target: 'x' })).rejects.toThrow(/"switchTo" must be a function/);
