@@ -149,6 +149,20 @@ test.describe('contextSwitchPropagates', () => {
     expect(listeners()).toBe(before);
   });
 
+  test('a write that throws something other than an Error still fails, with that value in the message', async ({ tabs, app }) => {
+    await openBoth(tabs, app, 'fixed');
+    const thrown: unknown[] = ['not saved', undefined, 0];
+    for (const value of thrown) {
+      const writeInB = async () => {
+        throw value;
+      };
+      const target = (await app.currentWorkspace(tabs.b)) === 'work' ? 'personal' : 'work';
+      await expect(contextSwitchPropagates(tabs, { ...options(app), target, writeInB })).rejects.toThrow(
+        `contextSwitchPropagates: the write in tab B did not target '${target}': ${String(value)}`,
+      );
+    }
+  });
+
   test('a tab B that polls does not hold the write check up when the poll is left out with flush.ignore', async ({ tabs, app }) => {
     await openBoth(tabs, app, 'fixed');
     await tabs.b.evaluate(() => setInterval(() => fetch('/status/200?poll'), 200));

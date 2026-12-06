@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test';
 import { focus } from './tabs';
 import { expectEventually, StopRetrying } from './eventually';
 import { watchErrors, describeEntry } from './watch';
+import { errorMessage } from './errors';
 import type { ContextSwitchOptions, ErrorEntry, LogoutOptions, RoleChangeOptions, TwoTabs, WriteCheck } from './types';
 
 const show = (value: unknown): string => inspect(value, { depth: 4, breakLength: Infinity });
@@ -67,27 +68,29 @@ async function checkWrite<T>(name: string, b: Page, options: WriteCheck<T>, expe
   }
 
   const watcher = watchErrors(b, errorOptions);
-  let writeError: any;
+  let threw = false;
+  let writeError: unknown;
   let entries: ErrorEntry[];
   try {
     await watcher.ready;
     try {
       await writeInB!(b, expected);
     } catch (error) {
+      threw = true;
       writeError = error;
     }
     try {
       entries = await watcher.flush(flush);
-    } catch (flushError: any) {
-      if (!writeError) throw flushError;
+    } catch (flushError) {
+      if (!threw) throw flushError;
       // The write's own failure is the headline; the flush failure follows it.
-      throw new Error(`${name}: ${failed}: ${writeError.message}\n${flushError.message}`, { cause: writeError });
+      throw new Error(`${name}: ${failed}: ${errorMessage(writeError)}\n${errorMessage(flushError)}`, { cause: writeError });
     }
   } finally {
     watcher.stop();
   }
-  if (writeError) {
-    parts.push(`${name}: ${failed}: ${writeError.message}`);
+  if (threw) {
+    parts.push(`${name}: ${failed}: ${errorMessage(writeError)}`);
   }
   if (!(await isShown(entries))) {
     parts.push(`${name}: tab B produced ${entries.length} error(s) during the write that the UI did not show:\n${describeAll(entries)}`);
