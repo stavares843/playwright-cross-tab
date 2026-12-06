@@ -44,8 +44,9 @@
   },
   "scripts": {
     "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
-    "test": "playwright test",
-    "test:stress": "playwright test --grep @deadline --repeat-each=25 --workers=8",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "test": "npm run build && npm run typecheck && playwright test",
+    "test:stress": "npm run build && playwright test --grep @deadline --repeat-each=25 --workers=8",
     "demo": "node test/demo/server.js",
     "prepublishOnly": "npm run build && npm test"
   },

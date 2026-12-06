@@ -2,7 +2,7 @@
 // helper is missing from the ESM entry points.
 import { createRequire } from 'node:module';
 import * as byName from 'playwright-cross-tab';
-import * as byPath from '../../lib/index.js';
+import * as byPath from '../../dist/index.js';
 import {
   test,
   expect,

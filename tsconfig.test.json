@@ -1,0 +1,11 @@
+{
+  // Type-checks the specs and the config against the build; Playwright runs the .ts files itself.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": ".",
+    "allowJs": true,
+    "checkJs": false
+  },
+  "include": ["src/node-globals.d.ts", "test/**/*.ts", "test/demo/server.js", "playwright.config.ts"]
+}
