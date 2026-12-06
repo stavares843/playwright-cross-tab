@@ -34,5 +34,5 @@ jobs:
       - name: Install Chromium system dependencies
         if: steps.browsers.outputs.cache-hit == 'true'
         run: npx playwright install-deps chromium
-      - run: npm run build
+      # npm test builds before it type-checks and runs the specs.
       - run: npm test

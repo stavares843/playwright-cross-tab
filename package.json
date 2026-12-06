@@ -48,7 +48,7 @@
     "test": "npm run build && npm run typecheck && playwright test",
     "test:stress": "npm run build && playwright test --grep @deadline --repeat-each=25 --workers=8",
     "demo": "node test/demo/server.js",
-    "prepublishOnly": "npm run build && npm test"
+    "prepublishOnly": "npm test"
   },
   "peerDependencies": {
     "@playwright/test": ">=1.40.0"
