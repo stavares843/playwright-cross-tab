@@ -131,11 +131,48 @@ function createApp() {
     send(res, 404, { message: 'Not found' });
   });
 
-  return { server, state };
+  // A bare-bones WebSocket endpoint for the watcher tests. /ws accepts the
+  // connection, sends each `send` parameter as a text frame, then closes with
+  // `close` (and `reason`) if given, or drops the connection with `drop=1`.
+  // Any other path refuses the handshake with a 400.
+  const sockets = new Set();
+  server.on('upgrade', (req, socket) => {
+    socket.on('error', () => {});
+    const url = new URL(req.url, 'http://localhost');
+    const key = req.headers['sec-websocket-key'];
+    if (url.pathname !== '/ws' || !key) {
+      return void socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+    }
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    const accept = crypto.createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+    for (const message of url.searchParams.getAll('send')) socket.write(wsFrame(0x1, Buffer.from(message)));
+    if (url.searchParams.get('drop')) return void setTimeout(() => socket.destroy(), 50);
+    const close = Number(url.searchParams.get('close'));
+    if (close) {
+      const reason = Buffer.from(url.searchParams.get('reason') || '');
+      socket.write(wsFrame(0x8, Buffer.concat([Buffer.from([close >> 8, close & 0xff]), reason])));
+    }
+    // The browser answers a close frame with its own; then the server hangs up.
+    socket.on('data', (data) => {
+      if ((data[0] & 0x0f) === 0x8) socket.end();
+    });
+  });
+
+  return { server, state, sockets };
+}
+
+/** An unmasked server frame; payloads here are always under 126 bytes. */
+function wsFrame(opcode, payload) {
+  if (payload.length >= 126) throw new Error('wsFrame: payload too long for this demo');
+  return Buffer.concat([Buffer.from([0x80 | opcode, payload.length]), payload]);
 }
 
 async function startServer(port = 0) {
-  const { server, state } = createApp();
+  const { server, state, sockets } = createApp();
   await new Promise((resolve) => server.listen(port, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${server.address().port}`;
   return {
@@ -143,6 +180,9 @@ async function startServer(port = 0) {
     state,
     close: () =>
       new Promise((resolve) => {
+        // Upgraded sockets are not HTTP connections any more, so
+        // closeAllConnections() does not reach them.
+        for (const socket of sockets) socket.destroy();
         server.closeAllConnections?.();
         server.close(resolve);
       }),

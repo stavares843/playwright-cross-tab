@@ -2,7 +2,15 @@
 
 const { test: playwrightTest } = require('@playwright/test');
 const { test, expect } = require('./fixtures');
-const { withTabs, focus, expectEventually, watchFailedRequests, watchGraphQLErrors, watchErrors } = require('../lib');
+const {
+  withTabs,
+  focus,
+  expectEventually,
+  watchFailedRequests,
+  watchGraphQLErrors,
+  watchWebSockets,
+  watchErrors,
+} = require('../lib');
 
 test.describe('tabs fixture', () => {
   test('a and b are two pages in one context and share storage and cookies', async ({ tabs, app, page }) => {
@@ -467,5 +475,111 @@ test.describe('watchers', () => {
     await expect(page.getByRole('alert')).toContainText('Stale workspace');
     await expect(errors.expectNone()).rejects.toThrow(/Stale workspace/);
     await errors.expectNone({ shown: app.errorsShown });
+  });
+});
+
+/** Opens a WebSocket to `path` on the page's origin and resolves when it closes. */
+function openSocket(page, path) {
+  return page.evaluate(
+    (p) =>
+      new Promise((resolve) => {
+        const socket = new WebSocket(`ws://${location.host}${p}`);
+        socket.addEventListener('close', () => resolve());
+      }),
+    path,
+  );
+}
+
+test.describe('watchWebSockets', () => {
+  test('records a close with an abnormal code, and not a normal one', async ({ page, app }) => {
+    await page.goto(app.url());
+    const sockets = watchWebSockets(page);
+    await sockets.ready;
+    await openSocket(page, '/ws?close=1000');
+    await openSocket(page, '/ws?close=4001&reason=kicked');
+    const entries = await sockets.flush();
+    expect(entries).toEqual([
+      expect.objectContaining({ kind: 'websocket', event: 'close', code: 4001, reason: 'kicked' }),
+    ]);
+    expect(entries[0].url).toContain('/ws?close=4001');
+    await expect(sockets.expectNone()).rejects.toThrow(/WebSocket ws:\/\/\S+close=4001\S*: closed with code 4001 \(kicked\)/);
+  });
+
+  test('normalCloseCodes and closeCodes: false change what a close counts as', async ({ page, app }) => {
+    await page.goto(app.url());
+    const lenient = watchWebSockets(page, { normalCloseCodes: [1000, 4001] });
+    const noCodes = watchWebSockets(page, { closeCodes: false });
+    await Promise.all([lenient.ready, noCodes.ready]);
+    await openSocket(page, '/ws?close=4001');
+    await openSocket(page, '/ws?close=4002');
+    expect((await lenient.flush()).map((e) => e.code)).toEqual([4002]);
+    expect(await noCodes.flush()).toEqual([]);
+  });
+
+  test('records close codes in documents loaded after the watcher started', async ({ page, app }) => {
+    const sockets = watchWebSockets(page);
+    await sockets.ready;
+    await page.goto(app.url());
+    await openSocket(page, '/ws?drop=1');
+    const entries = await sockets.flush();
+    expect(entries).toEqual(expect.arrayContaining([expect.objectContaining({ event: 'close', code: 1006 })]));
+  });
+
+  test('records a connection that fails as a socketerror', async ({ page, app }) => {
+    await page.goto(app.url());
+    const sockets = watchWebSockets(page, { closeCodes: false });
+    await openSocket(page, '/not-a-socket');
+    const entries = await sockets.flush();
+    expect(entries).toEqual([expect.objectContaining({ kind: 'websocket', event: 'socketerror' })]);
+    expect(entries[0].url).toContain('/not-a-socket');
+    expect(entries[0].error).toBeTruthy();
+  });
+
+  test('records received frames that the frame predicate flags', async ({ page, app }) => {
+    await page.goto(app.url());
+    const sockets = watchWebSockets(page, {
+      frame: (payload) => JSON.parse(payload).type === 'error',
+    });
+    const ok = encodeURIComponent('{"type":"data"}');
+    const bad = encodeURIComponent('{"type":"error","message":"boom"}');
+    await openSocket(page, `/ws?send=${ok}&send=${bad}&close=1000`);
+    const entries = await sockets.flush();
+    expect(entries).toEqual([
+      expect.objectContaining({ event: 'frame', payload: '{"type":"error","message":"boom"}' }),
+    ]);
+    await expect(sockets.expectNone()).rejects.toThrow(/frame \{"type":"error","message":"boom"\}/);
+  });
+
+  test('a frame predicate that throws is recorded, not swallowed', async ({ page, app }) => {
+    await page.goto(app.url());
+    const sockets = watchWebSockets(page, { frame: (payload) => JSON.parse(payload) });
+    await openSocket(page, '/ws?send=not-json&close=1000');
+    const [entry] = await sockets.flush();
+    expect(entry).toMatchObject({ event: 'frame', payload: 'not-json' });
+    expect(entry.error).toBeTruthy();
+  });
+
+  test('urlFilter, ignore and stop()', async ({ page, app }) => {
+    await page.goto(app.url());
+    const filtered = watchWebSockets(page, { urlFilter: 'close=4001' });
+    const ignoring = watchWebSockets(page, { ignore: (entry) => entry.code === 4001 });
+    const stopped = watchWebSockets(page);
+    await Promise.all([filtered.ready, ignoring.ready, stopped.ready]);
+    stopped.stop();
+    await openSocket(page, '/ws?close=4001');
+    await openSocket(page, '/ws?close=4002');
+    expect((await filtered.flush()).map((e) => e.code)).toEqual([4001]);
+    expect((await ignoring.flush()).map((e) => e.code)).toEqual([4002]);
+    expect(await stopped.flush()).toEqual([]);
+  });
+
+  test('watchErrors includes WebSocket errors only when asked', async ({ page, app }) => {
+    await page.goto(app.url());
+    const without = watchErrors(page);
+    const withSockets = watchErrors(page, { websocket: true });
+    await withSockets.ready;
+    await openSocket(page, '/ws?close=4001');
+    expect(await without.flush()).toEqual([]);
+    expect(await withSockets.flush()).toEqual([expect.objectContaining({ kind: 'websocket', code: 4001 })]);
   });
 });

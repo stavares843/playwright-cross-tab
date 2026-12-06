@@ -99,7 +99,32 @@ export interface GraphQLErrorEntry {
   /** Set when the body could not be read; `errors` then holds one "body unavailable" message. */
   bodyUnavailable?: true;
 }
-export type ErrorEntry = HttpErrorEntry | NetworkErrorEntry | GraphQLErrorEntry;
+/** A WebSocket connection that failed: the handshake was refused or the connection broke. */
+export interface WebSocketSocketErrorEntry {
+  kind: 'websocket';
+  event: 'socketerror';
+  url: string;
+  error: string;
+}
+/** A WebSocket closed with a code outside `normalCloseCodes`. */
+export interface WebSocketCloseEntry {
+  kind: 'websocket';
+  event: 'close';
+  url: string;
+  code: number;
+  reason: string;
+  wasClean: boolean;
+}
+/** A received frame that the `frame` predicate flagged, or that made it throw (`error`). */
+export interface WebSocketFrameEntry {
+  kind: 'websocket';
+  event: 'frame';
+  url: string;
+  payload: string | Buffer;
+  error?: string;
+}
+export type WebSocketErrorEntry = WebSocketSocketErrorEntry | WebSocketCloseEntry | WebSocketFrameEntry;
+export type ErrorEntry = HttpErrorEntry | NetworkErrorEntry | GraphQLErrorEntry | WebSocketErrorEntry;
 
 /** Return true when the page visibly shows the recorded errors. */
 export type ErrorsShown = (page: Page, entries: ErrorEntry[]) => boolean | Promise<boolean>;
@@ -135,6 +160,12 @@ export interface Watcher<E extends ErrorEntry = ErrorEntry> {
    */
   readonly unreadable: GraphQLErrorEntry[];
   /**
+   * Resolves once the watcher is set up. Only watchWebSockets (and watchErrors
+   * with `websocket`) needs time, to install its close-code script: await this
+   * before the page opens the sockets you care about.
+   */
+  readonly ready: Promise<void>;
+  /**
    * Waits until no watched request is in flight, every response body is read
    * and the page has been quiet for `quiet` ms, or until `timeout`.
    * Only requests that pass the watcher's `urlFilter` are waited for, and
@@ -164,14 +195,39 @@ export function watchFailedRequests(
   options?: FailedRequestOptions,
 ): Watcher<HttpErrorEntry | NetworkErrorEntry>;
 export function watchGraphQLErrors(page: Page, options?: GraphQLErrorOptions): Watcher<GraphQLErrorEntry>;
+
+export interface WebSocketOptions {
+  /** Which sockets to watch, by URL. Default: all. */
+  urlFilter?: UrlFilter;
+  ignore?: (entry: WebSocketErrorEntry) => boolean;
+  /** Return true for a received frame that carries an error. Frames are not checked without it. */
+  frame?: (payload: string | Buffer, url: string) => boolean;
+  /**
+   * Record closes with a code outside `normalCloseCodes`. Needs a script in
+   * the page (see `ready`). Default true.
+   */
+  closeCodes?: boolean;
+  /** Default [1000, 1001, 1005]: normal closure, going away, no status (a plain `close()`). */
+  normalCloseCodes?: number[];
+}
+/**
+ * Records WebSocket trouble: failed connections, closes with an abnormal
+ * code, and received frames that `frame` flags. Only sockets opened after the
+ * watcher starts are seen; flush() does not wait for open sockets.
+ */
+export function watchWebSockets(page: Page, options?: WebSocketOptions): Watcher<WebSocketErrorEntry>;
+
 export interface ErrorWatcherOptions {
-  /** Applies to both watchers, on top of their own `urlFilter`. */
+  /** Applies to every watcher, on top of its own `urlFilter`. */
   urlFilter?: UrlFilter;
   http?: FailedRequestOptions;
   graphql?: GraphQLErrorOptions;
+  /** Opt-in: also watch WebSockets, with watchWebSockets' options or `true` for the defaults. */
+  websocket?: boolean | WebSocketOptions;
 }
 /**
- * Both watchers at once. A request that failed with a GraphQL error body is
+ * The HTTP and GraphQL watchers at once, plus WebSockets with `websocket`.
+ * A request that failed with a GraphQL error body is
  * listed once, as the GraphQL entry.
  */
 export function watchErrors(page: Page, options?: ErrorWatcherOptions): Watcher;

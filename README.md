@@ -181,9 +181,10 @@ await errors.expectNone({
   applies to both, on top of their own (so the GraphQL side still only looks
   at `graphql` URLs unless you change that). A GraphQL request that fails with
   a status of 400 or above and an `errors` body is listed once, as the
-  GraphQL entry.
+  GraphQL entry. Pass `websocket: true` (or `watchWebSockets` options) to
+  watch WebSockets too.
 
-Every watcher has `entries`, `flush()`, `clear()`, `stop()` and
+Every watcher has `entries`, `ready`, `flush()`, `clear()`, `stop()` and
 `expectNone({ shown, message, flush })`.
 
 `flush({ quiet, timeout, ignore, includeEventSource, onFlushTimeout })` waits
@@ -207,6 +208,40 @@ what was recorded so far; errors that arrive later are missed. Pass
 ```js
 await errors.expectNone({ flush: { ignore: '/api/poll', onFlushTimeout: 'throw' } });
 ```
+
+### `watchWebSockets(page, options)`
+
+Opt-in, since many apps keep sockets that open and close on their own.
+It records:
+
+- connections that fail: a refused handshake or a broken connection
+  (Playwright's `socketerror`), with `event: 'socketerror'`;
+- closes with a code outside `normalCloseCodes` (default 1000, 1001 and 1005,
+  the code of a plain `close()`), with `event: 'close'`, `code`, `reason` and
+  `wasClean`. A dropped connection closes with 1006, so it can show up both as
+  a `socketerror` and as a close;
+- received frames for which your `frame(payload, url)` returns true, with
+  `event: 'frame'` and the `payload`. Frames are not checked without it.
+
+```js
+const sockets = watchWebSockets(tabs.b, {
+  urlFilter: '/live',
+  frame: (payload) => JSON.parse(payload).type === 'error',
+});
+await sockets.ready;
+await tabs.b.goto('/notes');
+// ...
+await sockets.expectNone();
+```
+
+Playwright does not expose close codes, so the watcher adds a small script to
+the page that wraps `window.WebSocket`: in the current document right away and
+in every document loaded later. Await `ready` before the page opens the
+sockets you care about. Pass `closeCodes: false` to leave the page alone and
+record only failed connections and frames. Only sockets opened after the
+watcher starts are seen, and `flush()` does not wait for open sockets, only
+for the page to go `quiet`. `urlFilter` and `ignore(entry)` work as for the
+other watchers.
 
 ## Scenarios
 
@@ -356,8 +391,9 @@ and `focus-only` and fail, with a specific message, on `buggy`,
   which headless pages always report.
 - The demo app syncs through `storage` events and focus. BroadcastChannel
   also works between pages of one context, but the demo does not exercise it.
-- The watchers see HTTP traffic made by the page. WebSocket messages and
-  subscription errors are not recorded.
+- The watchers see HTTP traffic made by the page, and WebSocket traffic with
+  `watchWebSockets` (or `watchErrors({ websocket: true })`). Errors inside
+  WebSocket messages are only recorded if your `frame` predicate flags them.
 - `flush()` waits up to its `timeout` for watched requests in flight. A
   long-poll or streaming request (other than EventSource) keeps it waiting
   that long, and it then warns. Leave those out with `flush({ ignore })`
