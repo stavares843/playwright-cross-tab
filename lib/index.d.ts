@@ -52,15 +52,24 @@ export interface EventuallyOptions {
   message?: string;
 }
 
+export interface EventuallyAttempt {
+  /**
+   * Aborted, with a TimeoutError, when this attempt is still running as the
+   * time runs out and is abandoned. Check it, or pass it to anything that
+   * takes a signal, so an abandoned attempt stops instead of running on.
+   */
+  signal: AbortSignal;
+}
+
 /**
- * Calls `fn(page)` until it neither throws nor returns `false`.
+ * Calls `fn(page, { signal })` until it neither throws nor returns `false`.
  * Resolves with its last return value; throws the last failure on timeout.
  * Only `false` means retry: `undefined`, `null`, `0` and `''` count as passed.
  * Each attempt is raced against the time left; use bounded waits inside `fn`.
  */
 export function expectEventually<T>(
   page: Page,
-  fn: (page: Page) => T | Promise<T>,
+  fn: (page: Page, attempt: EventuallyAttempt) => T | Promise<T>,
   options?: EventuallyOptions,
 ): Promise<T>;
 

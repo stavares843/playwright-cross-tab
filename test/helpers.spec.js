@@ -131,6 +131,28 @@ test.describe('expectEventually', () => {
     expect(Date.now() - started).toBeLessThan(1500);
   });
 
+  test('aborts the signal of an attempt that runs out of time, so the callback can stop', async ({ page }) => {
+    const signals = [];
+    let stopped = false;
+    const fn = async (p, { signal }) => {
+      signals.push(signal);
+      if (signals.length === 1) throw new Error('not yet');
+      // A slow attempt that checks its signal, as a polling helper would.
+      while (!signal.aborted) await new Promise((resolve) => setTimeout(resolve, 20));
+      stopped = true;
+      throw signal.reason;
+    };
+    await expect(expectEventually(page, fn, { timeout: 300, interval: 10 })).rejects.toThrow(
+      /still running when the time ran out/,
+    );
+    expect(signals).toHaveLength(2);
+    // The attempt that failed in time was not abandoned, so its signal stays as it was.
+    expect(signals[0].aborted).toBe(false);
+    expect(signals[1].aborted).toBe(true);
+    expect(signals[1].reason.name).toBe('TimeoutError');
+    await expect.poll(() => stopped, { timeout: 1000 }).toBe(true);
+  });
+
   test('a slow last attempt still reports the failure before it', async ({ page }) => {
     let calls = 0;
     const fn = () => (++calls === 1 ? Promise.reject(new Error('first try failed')) : new Promise(() => {}));

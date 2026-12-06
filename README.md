@@ -104,7 +104,7 @@ without error: a freshly loaded page fetches its state anyway.
 
 ### `expectEventually(page, fn, { timeout, interval, message })`
 
-Calls `fn(page)` until it neither throws nor returns `false`, then resolves
+Calls `fn(page, { signal })` until it neither throws nor returns `false`, then resolves
 with its return value. On timeout it throws with the last failure attached.
 Defaults: 5000 ms timeout, 100 ms between attempts.
 
@@ -119,9 +119,24 @@ await expectEventually(tabs.b, async (page) =>
 ```
 
 Each attempt is raced against the time left, so a call never runs much past
-`timeout`. An attempt that is still running when time runs out is abandoned,
-not cancelled, and keeps going in the background. Use bounded waits inside
-the callback, so a stuck attempt does not overlap the next step of your test:
+`timeout`. An attempt that is still running when time runs out is abandoned.
+The callback gets `{ signal }` as its second argument, an `AbortSignal` that
+is aborted (with a `TimeoutError`) at that moment. JavaScript cannot stop a
+running function from outside, so the attempt keeps going unless it checks
+the signal or hands it to something that takes one:
+
+```js
+await expectEventually(tabs.b, async (page, { signal }) => {
+  for (const id of ids) {
+    signal.throwIfAborted(); // stop between steps once abandoned
+    await expect(page.getByTestId(id)).toBeVisible({ timeout: 500 });
+  }
+});
+```
+
+Playwright's own methods do not take a signal, so also use bounded waits
+inside the callback, so a stuck attempt does not overlap the next step of your
+test:
 
 ```js
 // textContent() on a missing element waits for it with no limit of its own.
