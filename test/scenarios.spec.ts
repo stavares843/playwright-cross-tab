@@ -418,6 +418,15 @@ test.describe('argument checks', () => {
     await expect(logoutPropagates({ a: tabs.a }, { logout() {}, isLoggedOut() {} })).rejects.toThrow(/\{ a, b \}/);
   });
 
+  test('options are required, and leaving them out names the first missing callback', async ({ tabs }) => {
+    // @ts-expect-error options are required
+    await expect(contextSwitchPropagates(tabs)).rejects.toThrow(/contextSwitchPropagates: option "switchTo" must be a function/);
+    // @ts-expect-error options are required
+    await expect(roleChangePropagates(tabs)).rejects.toThrow(/roleChangePropagates: option "changeRole" must be a function/);
+    // @ts-expect-error options are required
+    await expect(logoutPropagates(tabs)).rejects.toThrow(/logoutPropagates: option "logout" must be a function/);
+  });
+
   test('a read of tab B that keeps failing is reported as such, with its cause @deadline', async ({ tabs, app }) => {
     await openBoth(tabs, app, 'fixed');
     const currentContext = async (page: any) => {

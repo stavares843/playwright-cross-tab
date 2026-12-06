@@ -7,9 +7,10 @@ import type { ContextSwitchOptions, ErrorEntry, LogoutOptions, RoleChangeOptions
 
 const show = (value: unknown): string => inspect(value, { depth: 4, breakLength: Infinity });
 
-function requireCallbacks(name: string, options: object, keys: string[]): void {
+// The types require options; JS callers can still leave them out, which reads as every option missing.
+function requireCallbacks(name: string, options: object | undefined, keys: string[]): void {
   for (const key of keys) {
-    if (typeof (options as Record<string, unknown>)[key] !== 'function') {
+    if (typeof (options as Record<string, unknown> | undefined)?.[key] !== 'function') {
       throw new TypeError(`${name}: option "${key}" must be a function`);
     }
   }
@@ -163,7 +164,7 @@ async function propagates<T>(
 }
 
 /** Switch the workspace, organization or project in tab A and check that tab B follows. */
-export async function contextSwitchPropagates<C>(tabs: TwoTabs, options: ContextSwitchOptions<C> = {} as ContextSwitchOptions<C>): Promise<{ before: C; after: C }> {
+export async function contextSwitchPropagates<C>(tabs: TwoTabs, options: ContextSwitchOptions<C>): Promise<{ before: C; after: C }> {
   const name = 'contextSwitchPropagates';
   requireCallbacks(name, options, ['switchTo', 'currentContext']);
   if (!('target' in options)) throw new TypeError(`${name}: option "target" is required`);
@@ -175,7 +176,7 @@ export async function contextSwitchPropagates<C>(tabs: TwoTabs, options: Context
 }
 
 /** Change the user's role or permissions through tab A and check that tab B follows. */
-export async function roleChangePropagates<R>(tabs: TwoTabs, options: RoleChangeOptions<R> = {} as RoleChangeOptions<R>): Promise<{ before: R; after: R }> {
+export async function roleChangePropagates<R>(tabs: TwoTabs, options: RoleChangeOptions<R>): Promise<{ before: R; after: R }> {
   const name = 'roleChangePropagates';
   requireCallbacks(name, options, ['changeRole', 'currentRole']);
   if (!('role' in options)) throw new TypeError(`${name}: option "role" is required`);
@@ -187,7 +188,7 @@ export async function roleChangePropagates<R>(tabs: TwoTabs, options: RoleChange
 }
 
 /** Log out in tab A and check that tab B stops acting as logged in. An expected 401 counts as an error too. */
-export async function logoutPropagates(tabs: TwoTabs, options: LogoutOptions = {} as LogoutOptions): Promise<void> {
+export async function logoutPropagates(tabs: TwoTabs, options: LogoutOptions): Promise<void> {
   const name = 'logoutPropagates';
   requireCallbacks(name, options, ['logout', 'isLoggedOut']);
   const { a, b } = pagesOf(name, tabs);
