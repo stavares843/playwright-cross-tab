@@ -2,23 +2,23 @@
   "name": "playwright-cross-tab",
   "version": "0.1.0",
   "description": "Playwright helpers for cross-tab consistency tests: act in one tab, check that the other tab follows (workspace switch, logout, role change, stale writes)",
-  "main": "lib/index.js",
-  "types": "lib/index.d.ts",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
   "exports": {
     ".": {
       "import": {
-        "types": "./lib/index.d.mts",
-        "default": "./lib/index.mjs"
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
       },
       "require": {
-        "types": "./lib/index.d.ts",
-        "default": "./lib/index.js"
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
       }
     },
     "./package.json": "./package.json"
   },
   "files": [
-    "lib",
+    "dist",
     "README.md",
     "LICENSE"
   ],
@@ -46,7 +46,8 @@
     "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
     "test": "playwright test",
     "test:stress": "playwright test --grep @deadline --repeat-each=25 --workers=8",
-    "demo": "node test/demo/server.js"
+    "demo": "node test/demo/server.js",
+    "prepublishOnly": "npm run build && npm test"
   },
   "peerDependencies": {
     "@playwright/test": ">=1.40.0"
