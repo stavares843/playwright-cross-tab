@@ -181,7 +181,9 @@ function createActivityTracker(page: Page, urlFilter: UrlFilter | undefined, { r
 /** What createWatcher hands to a watcher's attach function. */
 interface Hooks<E extends ErrorEntry> {
   /** Subscribes to a page event, for arguments whose url() passes the watcher's urlFilter. */
-  on(event: string, handler: (arg: any) => void): void;
+  on(event: 'response', handler: (response: Response) => void): void;
+  on(event: 'requestfailed', handler: (request: Request) => void): void;
+  on(event: 'websocket', handler: (ws: WebSocket) => void): void;
   track(promise: Promise<unknown>, request: Request): void;
   touch(request?: Request): void;
   /** Keeps the entry unless `ignore` drops it; `unread` sets a GraphQL entry aside as unreadable. */
@@ -236,7 +238,7 @@ function createWatcher<E extends ErrorEntry>(
     entries.push(entry);
     activity.touch(request);
   };
-  const on = (event: keyof PageEvents, handler: (arg: any) => void): void => {
+  const on = <K extends keyof PageEvents>(event: K, handler: (arg: PageEvents[K]) => void): void => {
     unsubscribe.push(listen(page, event, urlFilter, handler));
   };
   const attached = attach({ on, track: activity.track, touch: activity.touch, record }) || {};
@@ -267,13 +269,10 @@ function createWatcher<E extends ErrorEntry>(
     get entries() {
       return entries.slice();
     },
-    /** Responses below 400 whose body could not be read, so errors in them could not be checked. */
     get unreadable() {
       return unreadable.slice();
     },
-    /** Resolves once the watcher is set up. Only watchWebSockets needs time for that. */
     ready,
-    /** Waits for `quiet` ms with nothing watched in flight, up to `timeout`; returns what was recorded. */
     flush,
     clear() {
       entries.length = 0;
@@ -286,7 +285,6 @@ function createWatcher<E extends ErrorEntry>(
       for (const off of unsubscribe.splice(0)) off();
       if (attached.stop) attached.stop();
     },
-    /** Throws if anything was recorded, unless `shown` confirms the UI displays it. */
     async expectNone(options = {}) {
       await assertNone(page, label, await flush(options.flush), options, unreadable.slice());
     },
@@ -348,13 +346,13 @@ function describe(entry: ErrorEntry): string {
 function failedRequests(page: Page, options: FailedRequestOptions): Internal<HttpErrorEntry | NetworkErrorEntry> {
   const { urlFilter, ignore, includeAborted = false } = options;
   return createWatcher<HttpErrorEntry | NetworkErrorEntry>(page, { label: 'watchFailedRequests', urlFilter, ignore }, ({ on, record }) => {
-    on('response', (response: Response) => {
+    on('response', (response) => {
       const status = response.status();
       if (status < 400) return;
       record({ kind: 'http', url: response.url(), method: response.request().method(), status }, response.request());
     });
-    on('requestfailed', (request: Request) => {
-      const failure = (request.failure() && request.failure()!.errorText) || 'failed';
+    on('requestfailed', (request) => {
+      const failure = request.failure()?.errorText || 'failed';
       if (!includeAborted && ABORTED.test(failure)) return;
       record({ kind: 'network', url: request.url(), method: request.method(), failure }, request);
     });
@@ -379,7 +377,7 @@ function operationNameOf(request: Request): string | undefined {
 function graphQLErrors(page: Page, options: GraphQLErrorOptions): Internal<GraphQLErrorEntry> {
   const { urlFilter = 'graphql', ignore } = options;
   return createWatcher<GraphQLErrorEntry>(page, { label: 'watchGraphQLErrors', urlFilter, ignore }, ({ on, track, record }) => {
-    on('response', (response: Response) => {
+    on('response', (response) => {
       const type = response.headers()['content-type'] || '';
       if (!type.includes('json')) return;
       const status = response.status();
@@ -450,7 +448,7 @@ function webSockets(page: Page, options: WebSocketOptions): Internal<WebSocketEr
   const { urlFilter, ignore, frame, closeCodes = true, normalCloseCodes = [1000, 1001, 1005] } = options;
   const config = { label: 'watchWebSockets', urlFilter, ignore, requests: false };
   return createWatcher<WebSocketErrorEntry>(page, config, ({ on, touch, record }) => {
-    on('websocket', (ws: WebSocket) => {
+    on('websocket', (ws) => {
       const url = ws.url();
       touch();
       ws.on('socketerror', (error: string) => record({ kind: 'websocket', event: 'socketerror', url, error: String(error) }));
@@ -472,7 +470,8 @@ function webSockets(page: Page, options: WebSocketOptions): Internal<WebSocketEr
 
     const name = `__crossTabWebSocketClose${++bindingCount}_${Math.random().toString(36).slice(2)}`;
     const arg = { name, normal: normalCloseCodes };
-    const disposables: unknown[] = [];
+    // Playwright 1.59+ returns disposables; older versions return nothing and keep the binding.
+    const disposables: ({ dispose(): Promise<unknown> } | void)[] = [];
     const ready = (async () => {
       disposables.push(
         await page.exposeBinding(name, (source, info: { url: string; code: number; reason: string; wasClean: boolean }) => {
@@ -487,8 +486,8 @@ function webSockets(page: Page, options: WebSocketOptions): Internal<WebSocketEr
     return {
       ready,
       stop() {
-        // Playwright 1.59+ returns disposables; older versions keep the binding, which a stopped watcher ignores.
-        for (const d of disposables as any[]) if (d && typeof d.dispose === 'function') d.dispose().catch(() => {});
+        // A binding left behind by an older Playwright reports to a stopped watcher, which ignores it.
+        for (const d of disposables) if (d && typeof d.dispose === 'function') d.dispose().catch(() => {});
       },
     };
   });
