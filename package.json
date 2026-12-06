@@ -4,6 +4,19 @@
   "description": "Playwright helpers for cross-tab consistency tests: act in one tab, check that the other tab follows (workspace switch, logout, role change, stale writes)",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./lib/index.d.mts",
+        "default": "./lib/index.mjs"
+      },
+      "require": {
+        "types": "./lib/index.d.ts",
+        "default": "./lib/index.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
   "files": [
     "lib",
     "README.md",
