@@ -244,7 +244,10 @@ interface WriteCheck<T> {
   errorsShown?: ErrorsShown;
   /** Options for the watchers used during the write. */
   errorOptions?: ErrorWatcherOptions;
-  /** flush() options for waiting on tab B's refetches and the write's requests. */
+  /**
+   * flush() options for waiting on tab B's refetches (default timeout 2000 ms)
+   * and on the write's requests (default timeout 5000 ms).
+   */
   flush?: FlushOptions;
   /** How long to wait for each tab to reflect the change. Default 5000 ms. */
   timeout?: number;

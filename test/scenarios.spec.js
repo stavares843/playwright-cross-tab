@@ -115,6 +115,44 @@ test.describe('contextSwitchPropagates', () => {
     );
   });
 
+  test('the flush option reaches the wait after the write', async ({ tabs, app }) => {
+    await openBoth(tabs, app, 'fixed');
+    // A request the write sets off 600 ms later, past the default quiet period.
+    const writeInB = async (page, workspace) => {
+      await writeNoteFrom(app)(page, workspace);
+      await page.evaluate(() => {
+        setTimeout(() => fetch('/status/500'), 600);
+      });
+    };
+    const { errorsShown, ...rest } = options(app);
+    await expect(contextSwitchPropagates(tabs, { ...rest, writeInB, flush: { quiet: 1000 } })).rejects.toThrow(
+      /tab B produced 1 error\(s\) during the write that the UI did not show:\n  - GET .*\/status\/500: HTTP 500/,
+    );
+  });
+
+  test('a tab B that polls does not hold the write check up when the poll is left out with flush.ignore', async ({ tabs, app }) => {
+    await openBoth(tabs, app, 'fixed');
+    await tabs.b.evaluate(() => setInterval(() => fetch('/status/200?poll'), 200));
+    const started = Date.now();
+    await contextSwitchPropagates(tabs, { ...options(app), flush: { ignore: '?poll' } });
+    expect(Date.now() - started).toBeLessThan(4000);
+  });
+
+  test('the wait for tab B\'s refetches gives up after 2000 ms by default', async ({ tabs, app }) => {
+    await openBoth(tabs, app, 'fixed');
+    await tabs.b.evaluate(() => setInterval(() => fetch('/status/200?poll'), 200));
+    const warnings = [];
+    const warn = console.warn;
+    console.warn = (message) => warnings.push(String(message));
+    try {
+      await contextSwitchPropagates(tabs, options(app));
+    } finally {
+      console.warn = warn;
+    }
+    expect(warnings.some((w) => /flush\(\) gave up after 2000ms/.test(w))).toBe(true);
+    expect(warnings.some((w) => /flush\(\) gave up after 5000ms/.test(w))).toBe(true);
+  });
+
   test('without writeInB, the stale write goes unnoticed (why the write check exists)', async ({ tabs, app }) => {
     await openBoth(tabs, app, 'stale-write');
     const { writeInB, ...displayOnly } = options(app);

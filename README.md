@@ -205,7 +205,10 @@ still recorded, `flush()` just does not wait for them.
 
 `timeout` (default 5000 ms) bounds the whole wait. If it runs out with watched
 requests still in flight, `flush()` logs them with `console.warn` and returns
-what was recorded so far; errors that arrive later are missed. Pass
+what was recorded so far; errors that arrive later are missed. A page that
+polls more often than the quiet period never goes quiet even when nothing is
+in flight at the deadline, and that counts as a timeout too: the warning names
+the last URL that kept it busy. Pass
 `onFlushTimeout: 'throw'` to fail instead:
 
 ```js
@@ -271,7 +274,10 @@ All three accept the same optional write check:
 
 Before `writeInB` runs, the scenario waits for the requests tab B made in
 reaction to the change (a refetch on focus or on a storage event) to settle,
-so a late response from those is not counted against the write.
+so a late response from those is not counted against the write. That wait
+gives up after 2000 ms unless `flush.timeout` says otherwise, since it only
+covers refetches already under way; the wait after the write keeps the
+5000 ms default.
 
 The write check matters. A tab can update its header and still post the old
 workspace id from a form that captured it on mount. The display check passes;

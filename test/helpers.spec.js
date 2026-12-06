@@ -1,5 +1,6 @@
 'use strict';
 
+const { EventEmitter } = require('node:events');
 const { test: playwrightTest } = require('@playwright/test');
 const { test, expect } = require('./fixtures');
 const {
@@ -322,6 +323,59 @@ test.describe('watchers', () => {
     });
     await expect(failed.flush({ includeEventSource: true, timeout: 700, onFlushTimeout: 'throw' })).rejects.toThrow(
       /flush\(\) gave up after 700ms with 1 request\(s\) still pending[\s\S]*\/events/,
+    );
+  });
+
+  test('flush() waits for a request chained 150 ms after a 400 ms one finishes', async ({ page, app }) => {
+    await page.goto(app.url());
+    const failed = watchFailedRequests(page, { urlFilter: '/status/' });
+    await page.evaluate(() => {
+      fetch('/status/200?delay=400').then(() => setTimeout(() => fetch('/status/500'), 150));
+    });
+    const entries = await failed.flush();
+    expect(entries.map((e) => e.status)).toEqual([500]);
+  });
+
+  test('flush() counts the end of a response body read as activity', async () => {
+    // A fake page, so the body read can finish well after the request does.
+    const page = new EventEmitter();
+    const request = () => ({
+      url: () => '/graphql',
+      method: () => 'POST',
+      resourceType: () => 'fetch',
+      postDataJSON: () => ({ operationName: 'Op' }),
+    });
+    const respond = (req, json) => {
+      page.emit('request', req);
+      page.emit('response', {
+        url: () => '/graphql',
+        status: () => 200,
+        headers: () => ({ 'content-type': 'application/json' }),
+        request: () => req,
+        json,
+      });
+      page.emit('requestfinished', req);
+    };
+    const gql = watchGraphQLErrors(page);
+    let finishBody;
+    respond(request(), () => new Promise((resolve) => (finishBody = resolve)));
+    const flushed = gql.flush();
+    // The body is read 400 ms later, and a chained request follows 150 ms after that.
+    setTimeout(() => {
+      finishBody({ data: {} });
+      setTimeout(() => respond(request(), async () => ({ errors: [{ message: 'chained' }] })), 150);
+    }, 400);
+    expect((await flushed).map((e) => e.errors[0].message)).toEqual(['chained']);
+  });
+
+  test('a flush that times out on a polling page reports it even with nothing in flight at the end', async ({ page, app }) => {
+    await page.goto(app.url());
+    // Each poll finishes in a few ms, so at the deadline nothing is likely in
+    // flight, yet the page never goes 300 ms without a request.
+    await page.evaluate(() => setInterval(() => fetch('/status/200?poll'), 100));
+    const failed = watchFailedRequests(page);
+    await expect(failed.flush({ timeout: 800, onFlushTimeout: 'throw' })).rejects.toThrow(
+      /gave up after 800ms[\s\S]*\/status\/200\?poll/,
     );
   });
 
