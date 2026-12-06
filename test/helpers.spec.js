@@ -536,6 +536,8 @@ test.describe('watchers', () => {
   test('a throwing ignore in watchFailedRequests is reported through watchErrors().flush()', async ({ page, app }) => {
     await page.goto(app.url());
     const errors = watchErrors(page, {
+      // Leave out the page's own /api/me 401, which can land first.
+      urlFilter: '/status/',
       http: {
         ignore: () => {
           throw new Error('bad http filter');
