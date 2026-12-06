@@ -216,6 +216,49 @@ test.describe('watchers', () => {
     await expect(gql.expectNone()).rejects.toThrow(/Boom[\s\S]*Also 1 GraphQL response\(s\) with an unreadable body/);
   });
 
+  test('watchErrors methods work when destructured', async ({ page, app }) => {
+    await page.goto(app.url());
+    const { flush, expectNone, clear, stop } = watchErrors(page, { urlFilter: '/status/' });
+    await page.evaluate(() => fetch('/status/500'));
+    expect(await flush()).toHaveLength(1);
+    await expect(expectNone()).rejects.toThrow(/HTTP 500/);
+    clear();
+    await expectNone();
+    stop();
+  });
+
+  test('watchErrors applies a top-level urlFilter to both watchers', async ({ page, app }) => {
+    await page.context().request.post(`${app.origin}/api/login`, {
+      data: { email: 'sam@example.com', password: 'password' },
+    });
+    await page.goto(app.url());
+    const errors = watchErrors(page, { urlFilter: (url) => !url.includes('/status/404') });
+    await page.evaluate(async () => {
+      await fetch('/status/404');
+      await fetch('/status/500');
+      await fetch('/graphql', { method: 'POST', body: JSON.stringify({ operationName: 'Nope' }) });
+    });
+    expect((await errors.flush()).map((e) => e.status)).toEqual([500, 200]);
+
+    const graphqlOnly = watchErrors(page, { urlFilter: '/status/' });
+    await page.evaluate(() => fetch('/graphql', { method: 'POST', body: JSON.stringify({ operationName: 'Nope' }) }));
+    expect(await graphqlOnly.flush()).toEqual([]);
+  });
+
+  test('watchErrors lists a failing GraphQL request once', async ({ page, app }) => {
+    await page.context().request.post(`${app.origin}/api/login`, {
+      data: { email: 'sam@example.com', password: 'password' },
+    });
+    await page.goto(app.url());
+    const errors = watchErrors(page);
+    const failed = watchFailedRequests(page, { urlFilter: 'graphql' });
+    await page.evaluate(() => fetch('/graphql', { method: 'POST', body: JSON.stringify({ operationName: 'Explode' }) }));
+    expect(await failed.flush()).toEqual([expect.objectContaining({ kind: 'http', status: 500 })]);
+    expect(await errors.flush()).toEqual([
+      expect.objectContaining({ kind: 'graphql', status: 500, operationName: 'Explode' }),
+    ]);
+  });
+
   test('expectNone accepts errors the UI shows', async ({ page, app }) => {
     await page.goto(app.url('fixed'));
     await app.login(page);

@@ -67,6 +67,9 @@ function createApp() {
         state.notes[variables.workspace].push(String(variables.text));
         return send(res, 200, { data: { addNote: true } });
       }
+      case 'Explode':
+        // For the watcher tests: a failing status that also carries errors.
+        return send(res, 500, { data: null, errors: [{ message: 'Internal server error' }] });
       case 'SetRole':
         if (!['editor', 'viewer'].includes(variables.role)) return fail('Unknown role');
         state.role = variables.role;

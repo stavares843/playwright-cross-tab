@@ -137,10 +137,17 @@ export function watchFailedRequests(
   options?: FailedRequestOptions,
 ): Watcher<HttpErrorEntry | NetworkErrorEntry>;
 export function watchGraphQLErrors(page: Page, options?: GraphQLErrorOptions): Watcher<GraphQLErrorEntry>;
-export function watchErrors(
-  page: Page,
-  options?: { http?: FailedRequestOptions; graphql?: GraphQLErrorOptions },
-): Watcher;
+export interface ErrorWatcherOptions {
+  /** Applies to both watchers, on top of their own `urlFilter`. */
+  urlFilter?: UrlFilter;
+  http?: FailedRequestOptions;
+  graphql?: GraphQLErrorOptions;
+}
+/**
+ * Both watchers at once. A request that failed with a GraphQL error body is
+ * listed once, as the GraphQL entry.
+ */
+export function watchErrors(page: Page, options?: ErrorWatcherOptions): Watcher;
 
 export interface TwoTabs {
   a: Page;
@@ -153,7 +160,7 @@ interface WriteCheck<T> {
   /** Return true if tab B displays the errors recorded during the write. */
   errorsShown?: ErrorsShown;
   /** Options for the watchers used during the write. */
-  errorOptions?: { http?: FailedRequestOptions; graphql?: GraphQLErrorOptions };
+  errorOptions?: ErrorWatcherOptions;
   /** How long to wait for the write's requests to settle. */
   flush?: FlushOptions;
   /** How long to wait for each tab to reflect the change. Default 5000 ms. */

@@ -131,6 +131,12 @@ await errors.expectNone({
   to the watcher's `unreadable` list instead, and is listed when
   `expectNone()` fails.
 - Both take `urlFilter` (string, RegExp or function) and `ignore(entry)`.
+- `watchErrors(page, { urlFilter, http, graphql })` runs both. `http` and
+  `graphql` are the options for each watcher; a top-level `urlFilter`
+  applies to both, on top of their own (so the GraphQL side still only looks
+  at `graphql` URLs unless you change that). A GraphQL request that fails with
+  a status of 400 or above and an `errors` body is listed once, as the
+  GraphQL entry.
 
 Every watcher has `entries`, `flush()`, `clear()`, `stop()` and
 `expectNone({ shown, message, flush })`.
