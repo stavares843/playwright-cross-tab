@@ -1,0 +1,163 @@
+import type {
+  BrowserContext,
+  Expect,
+  Page,
+  PlaywrightTestArgs,
+  PlaywrightTestOptions,
+  PlaywrightWorkerArgs,
+  PlaywrightWorkerOptions,
+  TestType,
+} from '@playwright/test';
+
+export interface Tabs {
+  /** The test's own `page`. */
+  a: Page;
+  /** A second page in the same BrowserContext. */
+  b: Page;
+  context: BrowserContext;
+  /** Every page opened through this object, `a` and `b` first. */
+  readonly all: Page[];
+  /** Opens `n` more pages (default 1) in the same context. */
+  open(n?: number): Promise<Page[]>;
+  /** Brings the page to front and dispatches `visibilitychange` and `focus`. */
+  focus(page: Page): Promise<void>;
+}
+
+export interface TabsFixtures {
+  tabs: Tabs;
+}
+
+export const test: TestType<
+  PlaywrightTestArgs & PlaywrightTestOptions & TabsFixtures,
+  PlaywrightWorkerArgs & PlaywrightWorkerOptions
+>;
+export const expect: Expect;
+
+/** Adds the `tabs` fixture to an existing (possibly already extended) test. */
+export function withTabs<T extends {}, W extends {}>(
+  baseTest: TestType<T, W>,
+): TestType<T & TabsFixtures, W>;
+
+/** Builds a Tabs object outside the fixture. `first` becomes `a`; `b` is a new page. */
+export function createTabs(context: BrowserContext, first?: Page): Promise<Tabs>;
+
+export function focus(page: Page): Promise<void>;
+
+export interface EventuallyOptions {
+  /** Default 5000 ms. */
+  timeout?: number;
+  /** Delay between attempts. Default 100 ms. */
+  interval?: number;
+  /** Prefix for the error thrown on timeout. */
+  message?: string;
+}
+
+/**
+ * Calls `fn(page)` until it neither throws nor returns `false`.
+ * Resolves with its last return value; throws the last failure on timeout.
+ */
+export function expectEventually<T>(
+  page: Page,
+  fn: (page: Page) => T | Promise<T>,
+  options?: EventuallyOptions,
+): Promise<T>;
+
+export type UrlFilter = string | RegExp | ((url: string) => boolean);
+
+export interface HttpErrorEntry {
+  kind: 'http';
+  url: string;
+  method: string;
+  status: number;
+}
+export interface NetworkErrorEntry {
+  kind: 'network';
+  url: string;
+  method: string;
+  failure: string;
+}
+export interface GraphQLErrorEntry {
+  kind: 'graphql';
+  url: string;
+  status: number;
+  operationName?: string;
+  errors: Array<{ message?: string; [key: string]: unknown }>;
+}
+export type ErrorEntry = HttpErrorEntry | NetworkErrorEntry | GraphQLErrorEntry;
+
+/** Return true when the page visibly shows the recorded errors. */
+export type ErrorsShown = (page: Page, entries: ErrorEntry[]) => boolean | Promise<boolean>;
+
+export interface Watcher<E extends ErrorEntry = ErrorEntry> {
+  readonly entries: E[];
+  /** Waits (up to `timeout`, default 5000 ms) for in-flight requests and body parsing to finish. */
+  flush(options?: { timeout?: number }): Promise<E[]>;
+  clear(): void;
+  stop(): void;
+  /** Throws if anything was recorded, unless `shown` confirms the UI displays it. */
+  expectNone(options?: { shown?: ErrorsShown; message?: string }): Promise<void>;
+}
+
+export interface FailedRequestOptions {
+  urlFilter?: UrlFilter;
+  ignore?: (entry: HttpErrorEntry | NetworkErrorEntry) => boolean;
+  /** Record aborted requests (navigation, reload) too. Default false. */
+  includeAborted?: boolean;
+}
+export interface GraphQLErrorOptions {
+  /** Default 'graphql' (URL substring). */
+  urlFilter?: UrlFilter;
+  ignore?: (entry: GraphQLErrorEntry) => boolean;
+}
+
+export function watchFailedRequests(
+  page: Page,
+  options?: FailedRequestOptions,
+): Watcher<HttpErrorEntry | NetworkErrorEntry>;
+export function watchGraphQLErrors(page: Page, options?: GraphQLErrorOptions): Watcher<GraphQLErrorEntry>;
+export function watchErrors(
+  page: Page,
+  options?: { http?: FailedRequestOptions; graphql?: GraphQLErrorOptions },
+): Watcher;
+
+export interface TwoTabs {
+  a: Page;
+  b: Page;
+}
+
+interface WriteCheck<T> {
+  /** Write from tab B after the change; throw if the outcome is wrong. */
+  writeInB?: (page: Page, expected: T) => unknown | Promise<unknown>;
+  /** Return true if tab B displays the errors recorded during the write. */
+  errorsShown?: ErrorsShown;
+  /** Options for the watchers used during the write. */
+  errorOptions?: { http?: FailedRequestOptions; graphql?: GraphQLErrorOptions };
+  /** How long to wait for each tab to reflect the change. Default 5000 ms. */
+  timeout?: number;
+}
+
+export interface ContextSwitchOptions<C> extends WriteCheck<C> {
+  switchTo: (page: Page, target: C) => unknown | Promise<unknown>;
+  currentContext: (page: Page) => C | Promise<C>;
+  target: C;
+}
+export interface RoleChangeOptions<R> extends WriteCheck<R> {
+  changeRole: (page: Page, role: R) => unknown | Promise<unknown>;
+  currentRole: (page: Page) => R | Promise<R>;
+  role: R;
+}
+export interface LogoutOptions extends WriteCheck<{ loggedOut: true }> {
+  login?: (page: Page) => unknown | Promise<unknown>;
+  logout: (page: Page) => unknown | Promise<unknown>;
+  isLoggedOut: (page: Page) => boolean | Promise<boolean>;
+}
+
+export function contextSwitchPropagates<C>(
+  tabs: TwoTabs,
+  options: ContextSwitchOptions<C>,
+): Promise<{ before: C; after: C }>;
+export function roleChangePropagates<R>(
+  tabs: TwoTabs,
+  options: RoleChangeOptions<R>,
+): Promise<{ before: R; after: R }>;
+export function logoutPropagates(tabs: TwoTabs, options: LogoutOptions): Promise<void>;
