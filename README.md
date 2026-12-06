@@ -1,0 +1,257 @@
+# playwright-cross-tab
+
+Playwright helpers for testing what happens when one user has two tabs open.
+
+Most end-to-end tests drive one page. Real users keep the app open in several
+tabs, and those tabs share cookies and localStorage. That is where a class of
+bugs lives that a single-page test never sees:
+
+- You switch workspace in one tab. The other tab still shows the old one, or
+  shows the new one but keeps writing to the old one.
+- You log out in one tab. The other tab still lets you click around as if you
+  were logged in.
+- Your role changes from editor to viewer. The other tab still offers the
+  edit buttons.
+- The other tab sends a stale id, the server answers with an error, and the
+  UI shows nothing. The user thinks the save worked.
+
+This package gives you a `tabs` fixture (two pages in one BrowserContext),
+a few helpers, and three scenario builders that run the act-in-A,
+check-in-B dance for you. You supply small app-specific callbacks; the
+package does the ordering, focusing, waiting and error collection.
+
+```js
+const { test, contextSwitchPropagates } = require('playwright-cross-tab');
+
+test('switching workspace reaches the other tab', async ({ tabs }) => {
+  await tabs.a.goto('/notes');
+  await tabs.b.goto('/notes');
+
+  await contextSwitchPropagates(tabs, {
+    target: 'work',
+    switchTo: async (page, workspace) => {
+      await page.getByLabel('Workspace').selectOption(workspace);
+    },
+    currentContext: (page) => page.getByTestId('current-workspace').textContent(),
+  });
+});
+```
+
+If tab B never catches up, the test fails with:
+
+```
+contextSwitchPropagates: tab A changed context to 'work' but tab B still reports 'personal' (waited 5000ms)
+```
+
+## Install
+
+```sh
+npm install --save-dev playwright-cross-tab
+```
+
+`@playwright/test` is a peer dependency (1.40 or later). Node 18.18 or later.
+
+## The `tabs` fixture
+
+Import `test` (and `expect`) from this package instead of `@playwright/test`:
+
+```js
+const { test, expect } = require('playwright-cross-tab');
+// or: import { test, expect } from 'playwright-cross-tab';
+
+test('example', async ({ tabs }) => {
+  tabs.a;              // the test's own `page`
+  tabs.b;              // a second page in the same BrowserContext
+  await tabs.open(2);  // two more pages in the same context, returned as an array
+  tabs.all;            // every page above
+  await tabs.focus(tabs.b);
+});
+```
+
+Because both tabs live in one context they share cookies and localStorage,
+and a `localStorage.setItem` in one fires a `storage` event in the other, as
+in a real browser.
+
+If you already extend `test` with your own fixtures (a logged-in page, test
+data), add tabs to it with `withTabs`:
+
+```js
+const { withTabs } = require('playwright-cross-tab');
+const { test: base } = require('./my-fixtures');
+
+const test = withTabs(base);
+```
+
+Outside a test, `createTabs(context, firstPage?)` builds the same object.
+
+## Helpers
+
+### `focus(page)` / `tabs.focus(page)`
+
+Brings the page to the front and dispatches `visibilitychange` on `document`
+and `focus` on `window`. Many apps refetch when a tab becomes active again
+(React Query's `refetchOnWindowFocus`, SWR's `revalidateOnFocus`, hand-written
+listeners). Headless browsers do not fire these events when you move between
+pages, so without this call those handlers never run in a test.
+
+### `expectEventually(page, fn, { timeout, interval, message })`
+
+Calls `fn(page)` until it neither throws nor returns `false`, then resolves
+with its return value. On timeout it throws with the last failure attached.
+Defaults: 5000 ms timeout, 100 ms between attempts.
+
+```js
+await expectEventually(tabs.b, async (page) =>
+  (await page.getByTestId('role').textContent()) === 'viewer');
+```
+
+### `watchFailedRequests(page)` / `watchGraphQLErrors(page)` / `watchErrors(page)`
+
+Start recording before the action, assert after:
+
+```js
+const errors = watchErrors(tabs.b);          // both watchers in one
+await tabs.b.getByRole('button', { name: 'Save' }).click();
+await errors.expectNone({
+  // Errors are fine if the user can see them.
+  shown: (page) => page.getByRole('alert').isVisible(),
+});
+```
+
+- `watchFailedRequests` records responses with status 400 or above, and
+  requests that fail at the network level. Requests aborted by a navigation
+  or reload are left out unless you pass `includeAborted: true`.
+- `watchGraphQLErrors` records JSON responses whose body has a non-empty
+  `errors` array, whatever the HTTP status. GraphQL servers usually answer
+  200 with `errors`, so a status check alone misses them. It looks at URLs
+  containing `graphql` by default and handles batched (array) responses.
+- Both take `urlFilter` (string, RegExp or function) and `ignore(entry)`.
+
+Every watcher has `entries`, `flush()` (waits for in-flight requests and body
+parsing, up to 5 s), `clear()`, `stop()` and `expectNone({ shown, message })`.
+
+## Scenarios
+
+Each scenario takes the two tabs and a set of callbacks. It checks its own
+preconditions, acts in tab A, confirms tab A changed, focuses tab B and waits
+for tab B to agree. Values are compared with deep equality, so a callback can
+return a string, a number or an object.
+
+All three accept the same optional write check:
+
+- `writeInB(page, expected)`: performs a write from tab B after the change
+  and throws if it went to the wrong place (or went through when it should
+  not have).
+- `errorsShown(page, entries)`: while `writeInB` runs, failed requests and
+  GraphQL errors from tab B are recorded. If any were recorded, this must
+  return `true` (the UI displayed them), or the scenario fails and lists them.
+  Without `errorsShown`, any recorded error fails the scenario.
+
+The write check matters. A tab can update its header and still post the old
+workspace id from a form that captured it on mount. The display check passes;
+only a write shows the bug.
+
+### `contextSwitchPropagates(tabs, options)`
+
+For workspaces, organizations, projects, accounts: anything the user switches
+between.
+
+| Option | |
+| --- | --- |
+| `switchTo(page, target)` | Performs the switch. Called on tab A. |
+| `currentContext(page)` | Returns the context a tab shows. |
+| `target` | The context to switch to. Must differ from what tab B shows at the start. |
+| `writeInB`, `errorsShown`, `timeout` | As above. `timeout` defaults to 5000 ms. |
+
+```js
+await contextSwitchPropagates(tabs, {
+  target: 'work',
+  switchTo,
+  currentContext,
+  async writeInB(page, workspace) {
+    await page.getByLabel('Note').fill('hello');
+    await page.getByRole('button', { name: 'Add note' }).click();
+    await expect(page.getByText('hello')).toBeVisible();
+    // Check through the API that it landed in `workspace`, not only on screen.
+  },
+  errorsShown: (page) => page.getByRole('alert').isVisible(),
+});
+```
+
+### `logoutPropagates(tabs, options)`
+
+| Option | |
+| --- | --- |
+| `login(page)` | Optional. Logs in through tab A, then loads tab B (goes to tab A's URL if B is blank, reloads it otherwise). |
+| `logout(page)` | Logs out in tab A. |
+| `isLoggedOut(page)` | `true` when a tab shows the logged-out state. |
+| `writeInB(page)` | Optional. Tries a write from tab B; throw if it went through. |
+
+Tab B must look logged in before the logout, otherwise the test proves
+nothing and the scenario says so.
+
+### `roleChangePropagates(tabs, options)`
+
+| Option | |
+| --- | --- |
+| `changeRole(page, role)` | Performs the change. Called on tab A. If your app changes roles from an admin screen, do it there in tab A. |
+| `currentRole(page)` | Returns the role a tab acts with. |
+| `role` | The new role. |
+| `writeInB(page, role)` | Optional. A write that the new role should change the outcome of. |
+
+### Expected failures
+
+To pin a known bug, either assert the rejection:
+
+```js
+await expect(logoutPropagates(tabs, options)).rejects.toThrow(/still acts as logged in/);
+```
+
+or mark the test with `test.fail()`, which passes only while the body throws:
+
+```js
+test.fail('logout does not reach other tabs yet', async ({ tabs }) => {
+  await logoutPropagates(tabs, options);
+});
+```
+
+## The demo app
+
+`test/demo` holds a small notes app with two workspaces, served by
+`node:http`. It keeps the current workspace in localStorage and in a cookie,
+and the server refuses writes for any other workspace. A `?mode=` parameter
+picks its behaviour:
+
+| Mode | Follows other tabs | Shows errors |
+| --- | --- | --- |
+| `fixed` | storage events and focus | yes |
+| `focus-only` | focus only | yes |
+| `buggy` | no | no |
+| `stale-write` | on screen, but the note form keeps the workspace and role it first rendered with | no |
+
+The test suite runs every scenario against each mode: they pass on `fixed`
+and `focus-only` and fail, with a specific message, on `buggy` and
+`stale-write`. Run it by hand with `npm run demo` and open two tabs
+(log in as `sam@example.com` / `password`).
+
+## Limits
+
+- Tabs share one BrowserContext. This covers tabs of one browser profile. Two
+  different browsers or profiles (separate sessions) are a different test:
+  use two contexts.
+- `focus()` dispatches events; it does not change `document.visibilityState`
+  or `document.hasFocus()` in the other tabs. Apps that only refetch after
+  seeing a `hidden` state first will not react. Most check for `visible`,
+  which headless pages always report.
+- The demo app syncs through `storage` events and focus. BroadcastChannel
+  also works between pages of one context, but the demo does not exercise it.
+- The watchers see HTTP traffic made by the page. WebSocket messages and
+  subscription errors are not recorded.
+- `flush()` waits up to 5 s for in-flight requests. A long-poll or streaming
+  request keeps it waiting that long, so filter those out with `urlFilter`.
+- Deciding whether an error was "shown" is up to your `errorsShown` callback;
+  the package cannot tell on its own.
+
+## License
+
+MIT
