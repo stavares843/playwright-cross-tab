@@ -233,6 +233,17 @@ function createWatcher<E extends ErrorEntry>(
   return watcher;
 }
 
+/** The entries, or none if `shown` confirms the page displays them. */
+export async function unshownErrors<E extends ErrorEntry>(page: Page, list: E[], shown: ErrorsShown | undefined): Promise<E[]> {
+  if (list.length === 0 || (shown && (await shown(page, list)))) return [];
+  return list;
+}
+
+/** One `  - ` line per entry. */
+export function describeEntries(list: ErrorEntry[]): string {
+  return list.map((entry) => `  - ${describe(entry)}`).join('\n');
+}
+
 async function assertNone(
   page: Page,
   label: string,
@@ -240,20 +251,15 @@ async function assertNone(
   { shown, message }: { shown?: ErrorsShown; message?: string } = {},
   unreadable: GraphQLErrorEntry[] = [],
 ): Promise<void> {
-  if (list.length === 0) return;
-  if (shown && (await shown(page, list))) return;
+  if ((await unshownErrors(page, list, shown)).length === 0) return;
   throw new Error(
-    `${message || `${label}: ${list.length} error(s) recorded that the UI did not show`}\n${list
-      .map((entry) => `  - ${describe(entry)}`)
-      .join('\n')}${describeUnreadable(unreadable)}`,
+    `${message || `${label}: ${list.length} error(s) recorded that the UI did not show`}\n${describeEntries(list)}${describeUnreadable(unreadable)}`,
   );
 }
 
 function describeUnreadable(unreadable: GraphQLErrorEntry[]): string {
   if (unreadable.length === 0) return '';
-  return `\nAlso ${unreadable.length} GraphQL response(s) with an unreadable body, not checked for errors:\n${unreadable
-    .map((entry) => `  - ${describe(entry)}`)
-    .join('\n')}`;
+  return `\nAlso ${unreadable.length} GraphQL response(s) with an unreadable body, not checked for errors:\n${describeEntries(unreadable)}`;
 }
 
 function preview(payload: string | Buffer): string {
@@ -511,4 +517,3 @@ export function watchErrors(page: Page, options: ErrorWatcherOptions = {}): Watc
   };
 }
 
-export { describe as describeEntry };

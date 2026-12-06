@@ -2,7 +2,7 @@ import { isDeepStrictEqual, inspect } from 'node:util';
 import type { Page } from '@playwright/test';
 import { focus } from './tabs';
 import { expectEventually, StopRetrying } from './eventually';
-import { watchErrors, describeEntry } from './watch';
+import { watchErrors, describeEntries, unshownErrors } from './watch';
 import { errorMessage } from './errors';
 import type { ContextSwitchOptions, ErrorEntry, LogoutOptions, RoleChangeOptions, TwoTabs, WriteCheck } from './types';
 
@@ -60,16 +60,13 @@ async function withRefetchTracking<T>(b: Page, options: WriteCheck<any>, body: (
   }
 }
 
-const describeAll = (entries: ErrorEntry[]): string => entries.map((entry) => `  - ${describeEntry(entry)}`).join('\n');
-
 /** Fails on a throwing writeInB, or on errors from B's catch-up or write that errorsShown does not confirm. */
 async function checkWrite<T>(name: string, b: Page, options: WriteCheck<T>, expected: T, failed: string, settled: ErrorEntry[]): Promise<void> {
   const { writeInB, errorsShown, errorOptions, flush } = options;
-  const isShown = async (entries: ErrorEntry[]): Promise<boolean> => entries.length === 0 || Boolean(errorsShown && (await errorsShown(b, entries)));
   const parts: string[] = [];
-  if (!(await isShown(settled))) {
+  if ((await unshownErrors(b, settled, errorsShown)).length > 0) {
     parts.push(
-      `${name}: tab B produced ${settled.length} error(s) while catching up with the change that the UI did not show:\n${describeAll(settled)}`,
+      `${name}: tab B produced ${settled.length} error(s) while catching up with the change that the UI did not show:\n${describeEntries(settled)}`,
     );
   }
 
@@ -98,8 +95,8 @@ async function checkWrite<T>(name: string, b: Page, options: WriteCheck<T>, expe
   if (threw) {
     parts.push(`${name}: ${failed}: ${errorMessage(writeError)}`);
   }
-  if (!(await isShown(entries))) {
-    parts.push(`${name}: tab B produced ${entries.length} error(s) during the write that the UI did not show:\n${describeAll(entries)}`);
+  if ((await unshownErrors(b, entries, errorsShown)).length > 0) {
+    parts.push(`${name}: tab B produced ${entries.length} error(s) during the write that the UI did not show:\n${describeEntries(entries)}`);
   }
   if (parts.length === 0) return;
   throw new Error(parts.join('\n'), { cause: writeError });
