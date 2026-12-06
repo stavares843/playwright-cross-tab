@@ -17,27 +17,32 @@ const requestOf = new WeakMap<object, Request>();
 
 const ABORTED = /ERR_ABORTED|NS_BINDING_ABORTED|cancelled/i;
 
-// Each watcher's flush() without the timeout report, so watchErrors can wait on several and report once.
-const settlers = new WeakMap<object, (options?: FlushOptions) => Promise<string[]>>();
-
 const FLUSH_QUIET = 300;
 const FLUSH_TIMEOUT = 5000;
 
+/** FlushOptions with the defaults filled in. */
+interface ResolvedFlush extends Required<Omit<FlushOptions, 'ignore'>> {
+  ignore?: UrlFilter;
+}
+
+/** Fills in the defaults and checks onFlushTimeout, once per flush() call. */
+function resolveFlush(label: string, options: FlushOptions = {}): ResolvedFlush {
+  const { quiet = FLUSH_QUIET, timeout = FLUSH_TIMEOUT, ignore, includeEventSource = false, onFlushTimeout = 'warn' } = options;
+  if (onFlushTimeout !== 'warn' && onFlushTimeout !== 'throw') {
+    throw new TypeError(`${label}: onFlushTimeout must be 'warn' or 'throw', got ${JSON.stringify(onFlushTimeout)}`);
+  }
+  return { quiet, timeout, ignore, includeEventSource, onFlushTimeout };
+}
+
 /** EventSource streams never finish on their own, so flush() leaves them out unless asked for. */
-function ignoredByFlush(request: Request | undefined, { ignore, includeEventSource = false }: FlushOptions): boolean {
+function ignoredByFlush(request: Request | undefined, { ignore, includeEventSource }: ResolvedFlush): boolean {
   if (!request) return false;
   if (!includeEventSource && request.resourceType() === 'eventsource') return true;
   return Boolean(ignore) && matches(ignore, request.url());
 }
 
-function checkFlushOptions(label: string, { onFlushTimeout = 'warn' }: FlushOptions = {}): void {
-  if (onFlushTimeout !== 'warn' && onFlushTimeout !== 'throw') {
-    throw new TypeError(`${label}: onFlushTimeout must be 'warn' or 'throw', got ${JSON.stringify(onFlushTimeout)}`);
-  }
-}
-
 /** A flush that ran out of time with requests in flight: 'warn' logs them, 'throw' rejects. */
-function reportFlushTimeout(label: string, timeout: number, urls: string[], onFlushTimeout: FlushOptions['onFlushTimeout'] = 'warn'): void {
+function reportFlushTimeout(label: string, { timeout, onFlushTimeout }: ResolvedFlush, urls: string[]): void {
   if (urls.length === 0) return;
   const message = `${label}: flush() gave up after ${timeout}ms with ${urls.length} request(s) still pending or still starting, so errors after this point may be missed:\n${urls
     .map((url) => `  - ${url}`)
@@ -46,20 +51,48 @@ function reportFlushTimeout(label: string, timeout: number, urls: string[], onFl
   console.warn(message);
 }
 
+/** A watcher's wait for quiet, without the timeout report; resolves with what was still pending. */
+type Settle = (flush: ResolvedFlush) => Promise<string[]>;
+
+/** flush(): waits on every watcher at once, reports a timeout once, then returns `collect()`. */
+function makeFlush<E>(label: string, settles: Settle[], collect: () => E[]): (options?: FlushOptions) => Promise<E[]> {
+  return async (options) => {
+    const flush = resolveFlush(label, options);
+    const stuck = await Promise.all(settles.map((settle) => settle(flush)));
+    // One watcher lists each request it waited for; several list a shared URL once.
+    reportFlushTimeout(label, flush, stuck.length === 1 ? stuck[0] : [...new Set(stuck.flat())]);
+    return collect();
+  };
+}
+
 interface FlushState {
-  options: FlushOptions;
+  flush: ResolvedFlush;
   lastActivity: number;
   lastUrl?: string;
 }
 
 /** What createWatcher hands to a watcher's attach function. */
 interface Hooks<E extends ErrorEntry> {
+  /** Subscribes to a page event, for arguments whose url() passes the watcher's urlFilter. */
   on(event: string, handler: (arg: any) => void): void;
   track(promise: Promise<unknown>, request: Request): void;
   touch(request?: Request): void;
-  ignored<T extends ErrorEntry>(ignore: ((entry: T) => boolean) | undefined, entry: T): boolean;
-  record(entry: E): void;
-  unread(entry: GraphQLErrorEntry): void;
+  /** Keeps the entry unless `ignore` drops it; `unread` sets a GraphQL entry aside as unreadable. */
+  record(entry: E, request?: Request, options?: { unread?: boolean }): void;
+}
+
+interface WatcherConfig<E extends ErrorEntry> {
+  label: string;
+  urlFilter: UrlFilter | undefined;
+  ignore: ((entry: E) => boolean) | undefined;
+  /** Track page requests for flush(); watchWebSockets has none to track. */
+  requests?: boolean;
+}
+
+/** A watcher and its settle step, which watchErrors combines across watchers. */
+interface Internal<E extends ErrorEntry> {
+  watcher: Watcher<E>;
+  settle: Settle;
 }
 
 /**
@@ -68,11 +101,9 @@ interface Hooks<E extends ErrorEntry> {
  */
 function createWatcher<E extends ErrorEntry>(
   page: Page,
-  label: string,
-  urlFilter: UrlFilter | undefined,
+  { label, urlFilter, ignore, requests = true }: WatcherConfig<E>,
   attach: (hooks: Hooks<E>) => { ready?: Promise<void>; stop?: () => void } | undefined | void,
-  { requests = true }: { requests?: boolean } = {},
-): Watcher<E> {
+): Internal<E> {
   const entries: E[] = [];
   const unreadable: GraphQLErrorEntry[] = [];
   const pending = new Map<Promise<unknown>, Request>(); // body being read -> its request
@@ -83,20 +114,20 @@ function createWatcher<E extends ErrorEntry>(
   // Errors thrown by the caller's `ignore` callback. flush() reports them.
   const callbackErrors: { error: unknown; entry: ErrorEntry }[] = [];
   let stopped = false;
-  const on = (event: string, handler: (arg: any) => void): void => {
+  const subscribe = (event: string, handler: (arg: any) => void): void => {
     page.on(event as 'request', handler);
     listeners.push([event, handler]);
   };
   const touch = (request?: Request): void => {
     const now = Date.now();
     for (const f of flushes) {
-      if (ignoredByFlush(request, f.options)) continue;
+      if (ignoredByFlush(request, f.flush)) continue;
       f.lastActivity = now;
       if (request) f.lastUrl = request.url();
     }
   };
   if (requests) {
-    on('request', (request: Request) => {
+    subscribe('request', (request: Request) => {
       if (!matches(urlFilter, request.url())) return;
       live.add(request);
       touch(request);
@@ -104,8 +135,8 @@ function createWatcher<E extends ErrorEntry>(
     const settle = (request: Request) => {
       if (live.delete(request)) touch(request);
     };
-    on('requestfinished', settle);
-    on('requestfailed', settle);
+    subscribe('requestfinished', settle);
+    subscribe('requestfailed', settle);
   }
   const track = (promise: Promise<unknown>, request: Request): void => {
     pending.set(promise, request);
@@ -119,7 +150,7 @@ function createWatcher<E extends ErrorEntry>(
       .catch(() => {});
   };
   /** A throwing ignore(entry) keeps the entry, and flush() reports the throw instead of an uncaught error. */
-  const ignored = <T extends ErrorEntry>(ignore: ((entry: T) => boolean) | undefined, entry: T): boolean => {
+  const ignored = (entry: E): boolean => {
     if (!ignore) return false;
     try {
       return Boolean(ignore(entry));
@@ -128,40 +159,42 @@ function createWatcher<E extends ErrorEntry>(
       return false;
     }
   };
-  const attached =
-    attach({
-      on,
-      track,
-      touch,
-      ignored,
-      record: (entry: E) => {
-        if (stopped) return;
-        entries.push(entry);
-        touch(requestOf.get(entry));
-      },
-      unread: (entry: GraphQLErrorEntry) => {
-        unreadable.push(entry);
-      },
-    }) || {};
+  const record = (entry: E, request?: Request, { unread = false }: { unread?: boolean } = {}): void => {
+    if (ignored(entry)) return;
+    if (request) requestOf.set(entry, request);
+    if (unread && entry.kind === 'graphql') {
+      unreadable.push(entry);
+      return;
+    }
+    if (stopped) return;
+    entries.push(entry);
+    touch(request);
+  };
+  const on = (event: string, handler: (arg: any) => void): void => {
+    subscribe(event, (arg: { url(): string }) => {
+      if (matches(urlFilter, arg.url())) handler(arg);
+    });
+  };
+  const attached = attach({ on, track, touch, record }) || {};
   const ready = attached.ready || Promise.resolve();
   // A failed setup is reported by flush(); this only keeps it from being unhandled.
   ready.catch(() => {});
 
   /** Waits like flush(); resolves with the URLs still pending on a timeout. */
-  async function settleDown(options: FlushOptions = {}): Promise<string[]> {
-    const stuck = await waitQuiet(options);
+  async function settleDown(flush: ResolvedFlush): Promise<string[]> {
+    const stuck = await waitQuiet(flush);
     throwCallbackErrors();
     return stuck;
   }
 
-  async function waitQuiet(options: FlushOptions = {}): Promise<string[]> {
+  async function waitQuiet(flush: ResolvedFlush): Promise<string[]> {
     await ready.catch((error: unknown) => {
       throw new Error(`${label}: setup failed: ${errorMessage(error)}`, { cause: error });
     });
-    const { quiet = FLUSH_QUIET, timeout = FLUSH_TIMEOUT } = options;
-    const state: FlushState = { options, lastActivity: Date.now() };
+    const { quiet, timeout } = flush;
+    const state: FlushState = { flush, lastActivity: Date.now() };
     const waitedFor = () => {
-      const requests = [...live, ...pending.values()].filter((request) => !ignoredByFlush(request, options));
+      const requests = [...live, ...pending.values()].filter((request) => !ignoredByFlush(request, flush));
       return [...new Set(requests)];
     };
     flushes.add(state);
@@ -196,6 +229,7 @@ function createWatcher<E extends ErrorEntry>(
     );
   }
 
+  const flush = makeFlush(label, [settleDown], () => entries.slice());
   const watcher: Watcher<E> = {
     get entries() {
       return entries.slice();
@@ -207,12 +241,7 @@ function createWatcher<E extends ErrorEntry>(
     /** Resolves once the watcher is set up. Only watchWebSockets needs time for that. */
     ready,
     /** Waits for `quiet` ms with nothing watched in flight, up to `timeout`; returns what was recorded. */
-    async flush(options: FlushOptions = {}) {
-      checkFlushOptions(label, options);
-      const stuck = await settleDown(options);
-      reportFlushTimeout(label, options.timeout ?? FLUSH_TIMEOUT, stuck, options.onFlushTimeout);
-      return watcher.entries;
-    },
+    flush,
     clear() {
       entries.length = 0;
       unreadable.length = 0;
@@ -226,11 +255,10 @@ function createWatcher<E extends ErrorEntry>(
     },
     /** Throws if anything was recorded, unless `shown` confirms the UI displays it. */
     async expectNone(options = {}) {
-      await assertNone(page, label, await watcher.flush(options.flush), options, watcher.unreadable);
+      await assertNone(page, label, await flush(options.flush), options, unreadable.slice());
     },
   };
-  settlers.set(watcher, settleDown);
-  return watcher;
+  return { watcher, settle: settleDown };
 }
 
 /** The entries, or none if `shown` confirms the page displays them. */
@@ -284,28 +312,25 @@ function describe(entry: ErrorEntry): string {
   return `${entry.method} ${entry.url}: HTTP ${entry.status}`;
 }
 
-/** Responses of 400 and above, and network failures; aborted requests only with includeAborted. */
-export function watchFailedRequests(page: Page, options: FailedRequestOptions = {}): Watcher<HttpErrorEntry | NetworkErrorEntry> {
+function failedRequests(page: Page, options: FailedRequestOptions): Internal<HttpErrorEntry | NetworkErrorEntry> {
   const { urlFilter, ignore, includeAborted = false } = options;
-  return createWatcher<HttpErrorEntry | NetworkErrorEntry>(page, 'watchFailedRequests', urlFilter, ({ on, record, ignored }) => {
+  return createWatcher<HttpErrorEntry | NetworkErrorEntry>(page, { label: 'watchFailedRequests', urlFilter, ignore }, ({ on, record }) => {
     on('response', (response: Response) => {
       const status = response.status();
-      if (status < 400 || !matches(urlFilter, response.url())) return;
-      const entry: HttpErrorEntry = { kind: 'http', url: response.url(), method: response.request().method(), status };
-      if (ignored(ignore, entry)) return;
-      requestOf.set(entry, response.request());
-      record(entry);
+      if (status < 400) return;
+      record({ kind: 'http', url: response.url(), method: response.request().method(), status }, response.request());
     });
     on('requestfailed', (request: Request) => {
-      if (!matches(urlFilter, request.url())) return;
       const failure = (request.failure() && request.failure()!.errorText) || 'failed';
       if (!includeAborted && ABORTED.test(failure)) return;
-      const entry: NetworkErrorEntry = { kind: 'network', url: request.url(), method: request.method(), failure };
-      if (ignored(ignore, entry)) return;
-      requestOf.set(entry, request);
-      record(entry);
+      record({ kind: 'network', url: request.url(), method: request.method(), failure }, request);
     });
   });
+}
+
+/** Responses of 400 and above, and network failures; aborted requests only with includeAborted. */
+export function watchFailedRequests(page: Page, options: FailedRequestOptions = {}): Watcher<HttpErrorEntry | NetworkErrorEntry> {
+  return failedRequests(page, options).watcher;
 }
 
 function operationNameOf(request: Request): string | undefined {
@@ -318,34 +343,22 @@ function operationNameOf(request: Request): string | undefined {
   }
 }
 
-/**
- * GraphQL responses with a non-empty errors array, whatever the status; batches item by item.
- * An unreadable body is an error at 400 and above, and kept aside as unreadable below that.
- */
-export function watchGraphQLErrors(page: Page, options: GraphQLErrorOptions = {}): Watcher<GraphQLErrorEntry> {
+function graphQLErrors(page: Page, options: GraphQLErrorOptions): Internal<GraphQLErrorEntry> {
   const { urlFilter = 'graphql', ignore } = options;
-  return createWatcher<GraphQLErrorEntry>(page, 'watchGraphQLErrors', urlFilter, ({ on, track, record, unread, ignored }) => {
+  return createWatcher<GraphQLErrorEntry>(page, { label: 'watchGraphQLErrors', urlFilter, ignore }, ({ on, track, record }) => {
     on('response', (response: Response) => {
-      if (!matches(urlFilter, response.url())) return;
       const type = response.headers()['content-type'] || '';
       if (!type.includes('json')) return;
       const status = response.status();
-      const base = () => ({
-        kind: 'graphql' as const,
-        url: response.url(),
-        status,
-        operationName: operationNameOf(response.request()),
-      });
+      const request = response.request();
+      const base = () => ({ kind: 'graphql' as const, url: response.url(), status, operationName: operationNameOf(request) });
       track(
         response.json().then(
           (body: any) => {
             const results = Array.isArray(body) ? body : [body];
             for (const result of results) {
               if (!result || !Array.isArray(result.errors) || result.errors.length === 0) continue;
-              const entry: GraphQLErrorEntry = { ...base(), errors: result.errors };
-              if (ignored(ignore, entry)) continue;
-              requestOf.set(entry, response.request());
-              record(entry);
+              record({ ...base(), errors: result.errors }, request);
             }
           },
           (error: unknown) => {
@@ -353,16 +366,21 @@ export function watchGraphQLErrors(page: Page, options: GraphQLErrorOptions = {}
             // might have carried errors, so it is kept aside as unreadable.
             const reason = errorMessage(error).split('\n')[0];
             const entry: GraphQLErrorEntry = { ...base(), bodyUnavailable: true, errors: [{ message: `body unavailable: ${reason}` }] };
-            if (ignored(ignore, entry)) return;
-            requestOf.set(entry, response.request());
-            if (status >= 400) record(entry);
-            else unread(entry);
+            record(entry, request, { unread: status < 400 });
           },
         ),
-        response.request(),
+        request,
       );
     });
   });
+}
+
+/**
+ * GraphQL responses with a non-empty errors array, whatever the status; batches item by item.
+ * An unreadable body is an error at 400 and above, and kept aside as unreadable below that.
+ */
+export function watchGraphQLErrors(page: Page, options: GraphQLErrorOptions = {}): Watcher<GraphQLErrorEntry> {
+  return graphQLErrors(page, options).watcher;
 }
 
 let bindingCount = 0;
@@ -395,66 +413,60 @@ function reportCloseCodes({ name, normal }: { name: string; normal: number[] }):
   window.WebSocket = Watched;
 }
 
+function webSockets(page: Page, options: WebSocketOptions): Internal<WebSocketErrorEntry> {
+  const { urlFilter, ignore, frame, closeCodes = true, normalCloseCodes = [1000, 1001, 1005] } = options;
+  const config = { label: 'watchWebSockets', urlFilter, ignore, requests: false };
+  return createWatcher<WebSocketErrorEntry>(page, config, ({ on, touch, record }) => {
+    on('websocket', (ws: WebSocket) => {
+      const url = ws.url();
+      touch();
+      ws.on('socketerror', (error: string) => record({ kind: 'websocket', event: 'socketerror', url, error: String(error) }));
+      ws.on('close', () => touch());
+      if (frame) {
+        ws.on('framereceived', ({ payload }) => {
+          let flagged: boolean;
+          try {
+            flagged = frame(payload, url);
+          } catch (error) {
+            record({ kind: 'websocket', event: 'frame', url, payload, error: errorMessage(error) });
+            return;
+          }
+          if (flagged) record({ kind: 'websocket', event: 'frame', url, payload });
+        });
+      }
+    });
+    if (!closeCodes) return undefined;
+
+    const name = `__crossTabWebSocketClose${++bindingCount}_${Math.random().toString(36).slice(2)}`;
+    const arg = { name, normal: normalCloseCodes };
+    const disposables: unknown[] = [];
+    const ready = (async () => {
+      disposables.push(
+        await page.exposeBinding(name, (source, info: { url: string; code: number; reason: string; wasClean: boolean }) => {
+          if (!matches(urlFilter, info.url)) return;
+          record({ kind: 'websocket', event: 'close', ...info });
+        }),
+      );
+      disposables.push(await page.addInitScript(reportCloseCodes, arg));
+      // The loaded document gets the script now; one replacing it runs the init script instead.
+      await page.evaluate(reportCloseCodes, arg).catch(() => {});
+    })();
+    return {
+      ready,
+      stop() {
+        // Playwright 1.59+ returns disposables; older versions keep the binding, which a stopped watcher ignores.
+        for (const d of disposables as any[]) if (d && typeof d.dispose === 'function') d.dispose().catch(() => {});
+      },
+    };
+  });
+}
+
 /**
  * Failed connections, abnormal close codes and frames that `frame` flags, for sockets opened after
  * the watcher starts. Close codes need a page script: await `ready` before the sockets open.
  */
 export function watchWebSockets(page: Page, options: WebSocketOptions = {}): Watcher<WebSocketErrorEntry> {
-  const { urlFilter, ignore, frame, closeCodes = true, normalCloseCodes = [1000, 1001, 1005] } = options;
-  return createWatcher<WebSocketErrorEntry>(
-    page,
-    'watchWebSockets',
-    urlFilter,
-    ({ on, touch, record, ignored }) => {
-      const add = (entry: WebSocketErrorEntry) => {
-        if (ignored(ignore, entry)) return;
-        record(entry);
-      };
-      on('websocket', (ws: WebSocket) => {
-        const url = ws.url();
-        if (!matches(urlFilter, url)) return;
-        touch();
-        ws.on('socketerror', (error: string) => add({ kind: 'websocket', event: 'socketerror', url, error: String(error) }));
-        ws.on('close', () => touch());
-        if (frame) {
-          ws.on('framereceived', ({ payload }) => {
-            let flagged: boolean;
-            try {
-              flagged = frame(payload, url);
-            } catch (error) {
-              add({ kind: 'websocket', event: 'frame', url, payload, error: errorMessage(error) });
-              return;
-            }
-            if (flagged) add({ kind: 'websocket', event: 'frame', url, payload });
-          });
-        }
-      });
-      if (!closeCodes) return undefined;
-
-      const name = `__crossTabWebSocketClose${++bindingCount}_${Math.random().toString(36).slice(2)}`;
-      const arg = { name, normal: normalCloseCodes };
-      const disposables: unknown[] = [];
-      const ready = (async () => {
-        disposables.push(
-          await page.exposeBinding(name, (source, info: { url: string; code: number; reason: string; wasClean: boolean }) => {
-            if (!matches(urlFilter, info.url)) return;
-            add({ kind: 'websocket', event: 'close', ...info });
-          }),
-        );
-        disposables.push(await page.addInitScript(reportCloseCodes, arg));
-        // The loaded document gets the script now; one replacing it runs the init script instead.
-        await page.evaluate(reportCloseCodes, arg).catch(() => {});
-      })();
-      return {
-        ready,
-        stop() {
-          // Playwright 1.59+ returns disposables; older versions keep the binding, which a stopped watcher ignores.
-          for (const d of disposables as any[]) if (d && typeof d.dispose === 'function') d.dispose().catch(() => {});
-        },
-      };
-    },
-    { requests: false },
-  );
+  return webSockets(page, options).watcher;
 }
 
 function bothMatch(outer: UrlFilter | undefined, inner: UrlFilter | undefined): UrlFilter | undefined {
@@ -468,52 +480,46 @@ function bothMatch(outer: UrlFilter | undefined, inner: UrlFilter | undefined): 
  */
 export function watchErrors(page: Page, options: ErrorWatcherOptions = {}): Watcher {
   const { urlFilter, http: httpOptions = {}, graphql: graphqlOptions = {}, websocket } = options;
-  const http = watchFailedRequests(page, { ...httpOptions, urlFilter: bothMatch(urlFilter, httpOptions.urlFilter) });
-  const graphql = watchGraphQLErrors(page, {
+  const http = failedRequests(page, { ...httpOptions, urlFilter: bothMatch(urlFilter, httpOptions.urlFilter) });
+  const graphql = graphQLErrors(page, {
     ...graphqlOptions,
     urlFilter: bothMatch(urlFilter, graphqlOptions.urlFilter ?? 'graphql'),
   });
   // Opt-in: `websocket: true` or the options for watchWebSockets.
   const ws = websocket
-    ? watchWebSockets(page, {
+    ? webSockets(page, {
         ...(websocket === true ? {} : websocket),
         urlFilter: bothMatch(urlFilter, websocket === true ? undefined : websocket.urlFilter),
       })
     : undefined;
-  const watchers: Watcher<any>[] = ws ? [http, graphql, ws] : [http, graphql];
+  const parts: Internal<ErrorEntry>[] = ws ? [http, graphql, ws] : [http, graphql];
   const combined = (): ErrorEntry[] => {
-    const graphqlEntries = graphql.entries;
+    const graphqlEntries = graphql.watcher.entries;
     const covered = new Set(graphqlEntries.map((entry) => requestOf.get(entry)));
     return [
-      ...http.entries.filter((entry) => !covered.has(requestOf.get(entry))),
+      ...http.watcher.entries.filter((entry) => !covered.has(requestOf.get(entry))),
       ...graphqlEntries,
-      ...(ws ? ws.entries : []),
+      ...(ws ? ws.watcher.entries : []),
     ];
   };
-  const flush = async (opts: FlushOptions = {}) => {
-    checkFlushOptions('watchErrors', opts);
-    const stuck = await Promise.all(watchers.map((watcher) => settlers.get(watcher)!(opts)));
-    reportFlushTimeout('watchErrors', opts.timeout ?? FLUSH_TIMEOUT, [...new Set(stuck.flat())], opts.onFlushTimeout);
-    return combined();
-  };
+  const flush = makeFlush('watchErrors', parts.map((part) => part.settle), combined);
   return {
     get entries() {
       return combined();
     },
     get unreadable() {
-      return graphql.unreadable;
+      return graphql.watcher.unreadable;
     },
-    ready: ws ? ws.ready : Promise.resolve(),
+    ready: ws ? ws.watcher.ready : Promise.resolve(),
     flush,
     clear() {
-      for (const watcher of watchers) watcher.clear();
+      for (const { watcher } of parts) watcher.clear();
     },
     stop() {
-      for (const watcher of watchers) watcher.stop();
+      for (const { watcher } of parts) watcher.stop();
     },
     async expectNone(opts: Parameters<Watcher['expectNone']>[0] = {}) {
-      await assertNone(page, 'watchErrors', await flush(opts.flush), opts, graphql.unreadable);
+      await assertNone(page, 'watchErrors', await flush(opts.flush), opts, graphql.watcher.unreadable);
     },
   };
 }
-
