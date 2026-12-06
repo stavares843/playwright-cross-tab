@@ -206,6 +206,57 @@ test.describe('expectEventually', () => {
     for (const at of starts.slice(1)) expect(680 - at).toBeGreaterThanOrEqual(100);
   });
 
+  test('passes the time left to the callback, so an abandoned attempt can stop acting on the page', async ({ page }) => {
+    await page.setContent('<p>no button yet</p>');
+    await page.evaluate(() => (window.clicks = 0));
+    const given = [];
+    await expect(
+      expectEventually(
+        page,
+        (p, { timeout }) => {
+          given.push(timeout);
+          return p.click('#late', { timeout });
+        },
+        { timeout: 300 },
+      ),
+    ).rejects.toThrow(/waited 300ms/);
+    expect(given[0]).toBeLessThanOrEqual(300);
+    expect(given[0]).toBeGreaterThan(200);
+    // The button turns up after expectEventually gave up. The abandoned click
+    // has run out of time by then, so it must not land.
+    await page.waitForTimeout(100);
+    await page.evaluate(() => {
+      const button = document.createElement('button');
+      button.id = 'late';
+      button.onclick = () => window.clicks++;
+      document.body.append(button);
+    });
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(() => window.clicks)).toBe(0);
+  });
+
+  test('timeout: 0 passes a timeout of 0 to the callback, no limit for Playwright', async ({ page }) => {
+    let given;
+    await expectEventually(page, (p, { timeout }) => {
+      given = timeout;
+    }, { timeout: 0 });
+    expect(given).toBe(0);
+  });
+
+  test('an abandoned attempt that rejects later is not an unhandled rejection', async ({ page }) => {
+    const unhandled = [];
+    const onUnhandled = (reason) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const late = () => new Promise((_, reject) => setTimeout(() => reject(new Error('late')), 200));
+      await expect(expectEventually(page, late, { timeout: 100 })).rejects.toThrow(/still running/);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+    expect(unhandled).toEqual([]);
+  });
+
   test('a slow last attempt still reports the failure before it', async ({ page }) => {
     let calls = 0;
     const fn = () => (++calls === 1 ? Promise.reject(new Error('first try failed')) : new Promise(() => {}));

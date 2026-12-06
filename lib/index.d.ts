@@ -62,13 +62,21 @@ export interface EventuallyAttempt {
    * takes a signal, so an abandoned attempt stops instead of running on.
    */
   signal: AbortSignal;
+  /**
+   * The ms left for this attempt, to pass to waits that take no signal, such
+   * as Playwright's own (`click({ timeout })`), so an abandoned attempt cannot
+   * act on the page later. 0 with `timeout: 0`, which Playwright reads as no limit.
+   */
+  timeout: number;
 }
 
 /**
- * Calls `fn(page, { signal })` until it neither throws nor returns `false`.
+ * Calls `fn(page, { signal, timeout })` until it neither throws nor returns `false`.
  * Resolves with its last return value; throws the last failure on timeout.
  * Only `false` means retry: `undefined`, `null`, `0` and `''` count as passed.
- * Each attempt is raced against the time left; use bounded waits inside `fn`.
+ * Each attempt is raced against the time left and abandoned, not cancelled,
+ * when it runs out: keep `fn` read-only, or pass it `signal` and `timeout`
+ * (the ms left) so an abandoned attempt stops acting on the page.
  */
 export function expectEventually<T>(
   page: Page,
