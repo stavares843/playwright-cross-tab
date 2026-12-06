@@ -1,0 +1,154 @@
+// Demo notes app. The mode comes from the URL (?mode=...):
+//   fixed       listens to storage events and refetches on focus; shows errors
+//   focus-only  refetches on focus only (no storage listener); shows errors
+//   buggy       never listens to other tabs; ignores errors
+//   stale-write follows other tabs on screen, but the note form keeps the
+//               workspace and role it had when it first rendered; ignores errors
+(function () {
+  const mode = new URLSearchParams(location.search).get('mode') || 'fixed';
+  const listensToStorage = mode === 'fixed' || mode === 'stale-write';
+  const refetchesOnFocus = mode !== 'buggy';
+  const showsErrors = mode === 'fixed' || mode === 'focus-only';
+
+  const state = { me: null, workspace: readWorkspace(), notes: [], error: '' };
+  let form = null; // { workspace, role } as captured by the note form
+
+  function readWorkspace() {
+    return localStorage.getItem('ws') || 'personal';
+  }
+  function writeWorkspace(ws) {
+    localStorage.setItem('ws', ws);
+    document.cookie = 'ws=' + ws + '; path=/';
+  }
+  function escape(text) {
+    return String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  }
+
+  async function gql(operationName, variables) {
+    const res = await fetch('/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ operationName, query: operationName, variables }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.message || 'HTTP ' + res.status);
+    if (body.errors && body.errors.length) throw new Error(body.errors[0].message);
+    return body.data;
+  }
+
+  function report(error) {
+    if (showsErrors) state.error = error.message;
+    render();
+  }
+
+  async function sync() {
+    state.workspace = readWorkspace();
+    const res = await fetch('/api/me');
+    state.me = res.ok ? await res.json() : null;
+    if (state.me) {
+      try {
+        state.notes = (await gql('Notes', { workspace: state.workspace })).notes;
+      } catch (error) {
+        return report(error);
+      }
+    }
+    render();
+  }
+
+  function render() {
+    const root = document.getElementById('app');
+    if (!state.me) {
+      form = null;
+      root.innerHTML = `
+        <h1>Notes</h1>
+        <form id="login">
+          <label>Email <input id="email" type="email" /></label>
+          <label>Password <input id="password" type="password" /></label>
+          <button type="submit">Log in</button>
+        </form>`;
+      return;
+    }
+    if (!form || mode !== 'stale-write') form = { workspace: state.workspace, role: state.me.role };
+    const nextRole = state.me.role === 'editor' ? 'viewer' : 'editor';
+    root.innerHTML = `
+      <header>
+        <span data-testid="user">${escape(state.me.email)}</span>
+        Workspace: <span data-testid="workspace">${escape(state.workspace)}</span>
+        Role: <span data-testid="role">${escape(state.me.role)}</span>
+        <label>Go to
+          <select id="ws-select">
+            ${['personal', 'work'].map((w) => `<option ${w === state.workspace ? 'selected' : ''}>${w}</option>`).join('')}
+          </select>
+        </label>
+        <button id="switch">Switch workspace</button>
+        <button id="role" data-role="${nextRole}">Become ${nextRole}</button>
+        <button id="logout">Log out</button>
+      </header>
+      ${state.error ? `<div role="alert">${escape(state.error)}</div>` : ''}
+      <ul data-testid="notes">${state.notes.map((n) => `<li>${escape(n)}</li>`).join('')}</ul>
+      ${
+        form.role === 'editor'
+          ? `<form id="add"><input id="note" aria-label="Note" /><button type="submit">Add note</button></form>`
+          : ''
+      }`;
+  }
+
+  document.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    state.error = '';
+    if (event.target.id === 'login') {
+      const res = await fetch('/api/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          email: document.getElementById('email').value,
+          password: document.getElementById('password').value,
+        }),
+      });
+      if (!res.ok) return report(new Error('Wrong email or password'));
+      return sync();
+    }
+    if (event.target.id === 'add') {
+      const text = document.getElementById('note').value;
+      try {
+        await gql('AddNote', { workspace: form.workspace, text });
+        await sync();
+      } catch (error) {
+        report(error);
+      }
+    }
+  });
+
+  document.addEventListener('click', async (event) => {
+    const id = event.target.id;
+    if (id === 'switch') {
+      state.error = '';
+      writeWorkspace(document.getElementById('ws-select').value);
+      await sync();
+    } else if (id === 'role') {
+      try {
+        await gql('SetRole', { role: event.target.dataset.role });
+        localStorage.setItem('authVersion', String(Date.now()));
+        await sync();
+      } catch (error) {
+        report(error);
+      }
+    } else if (id === 'logout') {
+      await fetch('/api/logout', { method: 'POST' });
+      localStorage.setItem('authVersion', String(Date.now()));
+      state.me = null;
+      render();
+    }
+  });
+
+  if (listensToStorage) window.addEventListener('storage', () => sync());
+  if (refetchesOnFocus) {
+    window.addEventListener('focus', () => sync());
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') sync();
+    });
+  }
+
+  writeWorkspace(readWorkspace());
+  sync();
+})();
