@@ -1,0 +1,145 @@
+'use strict';
+
+const { test: playwrightTest } = require('@playwright/test');
+const { test, expect } = require('./fixtures');
+const { withTabs, expectEventually, watchFailedRequests, watchGraphQLErrors, watchErrors } = require('../lib');
+
+test.describe('tabs fixture', () => {
+  test('a and b are two pages in one context and share storage and cookies', async ({ tabs, app, page }) => {
+    expect(tabs.a).toBe(page);
+    expect(tabs.b).not.toBe(tabs.a);
+    expect(tabs.b.context()).toBe(tabs.a.context());
+
+    await tabs.a.goto(app.url());
+    await tabs.b.goto(app.url());
+    await tabs.a.evaluate(() => {
+      localStorage.setItem('shared', 'yes');
+      document.cookie = 'flavour=plain; path=/';
+    });
+    expect(await tabs.b.evaluate(() => localStorage.getItem('shared'))).toBe('yes');
+    expect(await tabs.b.evaluate(() => document.cookie)).toContain('flavour=plain');
+  });
+
+  test('open(n) adds n pages to the same context', async ({ tabs }) => {
+    const more = await tabs.open(2);
+    expect(more).toHaveLength(2);
+    expect(tabs.all).toHaveLength(4);
+    for (const page of more) expect(page.context()).toBe(tabs.context);
+  });
+
+  test('focus() fires visibilitychange and focus in that page only', async ({ tabs, app }) => {
+    for (const page of [tabs.a, tabs.b]) {
+      await page.goto(app.url());
+      await page.evaluate(() => {
+        window.seen = [];
+        document.addEventListener('visibilitychange', () => window.seen.push('visibilitychange'));
+        window.addEventListener('focus', () => window.seen.push('focus'));
+      });
+    }
+    await tabs.focus(tabs.b);
+    expect(await tabs.b.evaluate(() => window.seen)).toEqual(['visibilitychange', 'focus']);
+    expect(await tabs.a.evaluate(() => window.seen)).toEqual([]);
+  });
+});
+
+const withTabsTest = withTabs(playwrightTest.extend({ greeting: 'hello' }));
+withTabsTest('withTabs() adds tabs to an existing custom test', async ({ tabs, greeting }) => {
+  expect(greeting).toBe('hello');
+  expect(tabs.b.context()).toBe(tabs.a.context());
+});
+
+test.describe('expectEventually', () => {
+  test('resolves once the callback passes and returns its value', async ({ page }) => {
+    let calls = 0;
+    const value = await expectEventually(page, () => {
+      calls++;
+      if (calls < 3) throw new Error('not yet');
+      return 'done';
+    }, { interval: 10 });
+    expect(value).toBe('done');
+    expect(calls).toBe(3);
+  });
+
+  test('treats a false return as "not yet"', async ({ page }) => {
+    let calls = 0;
+    await expectEventually(page, () => ++calls >= 2, { interval: 10 });
+    expect(calls).toBe(2);
+  });
+
+  test('throws with the last failure after the timeout', async ({ page }) => {
+    await expect(
+      expectEventually(page, () => { throw new Error('still wrong'); }, { timeout: 200, interval: 20, message: 'B never updated' }),
+    ).rejects.toThrow(/B never updated \(waited 200ms\)\nLast failure: still wrong/);
+  });
+});
+
+test.describe('watchers', () => {
+  test('watchFailedRequests records 4xx and 5xx responses', async ({ page, app }) => {
+    await page.goto(app.url());
+    const failed = watchFailedRequests(page, { urlFilter: '/status/' });
+    await page.evaluate(async () => {
+      await fetch('/status/200');
+      await fetch('/status/404');
+      await fetch('/status/503');
+    });
+    const entries = await failed.flush();
+    expect(entries.map((e) => e.status)).toEqual([404, 503]);
+    await expect(failed.expectNone()).rejects.toThrow(/2 error\(s\) recorded that the UI did not show[\s\S]*HTTP 503/);
+
+    failed.clear();
+    await failed.expectNone();
+  });
+
+  test('watchFailedRequests ignore option and stop()', async ({ page, app }) => {
+    await page.goto(app.url());
+    const failed = watchFailedRequests(page, { urlFilter: '/status/', ignore: (e) => e.status === 404 });
+    await page.evaluate(() => fetch('/status/404'));
+    await failed.expectNone();
+    failed.stop();
+    await page.evaluate(() => fetch('/status/500'));
+    expect(failed.entries).toEqual([]);
+  });
+
+  test('watchGraphQLErrors records errors arrays on HTTP 200', async ({ page, app }) => {
+    await page.goto(app.url());
+    const gql = watchGraphQLErrors(page);
+    await page.evaluate(() =>
+      fetch('/graphql', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ operationName: 'Nope', variables: {} }),
+      }),
+    );
+    // Not logged in: that is an HTTP 401 with no errors array, so only the
+    // failed-request watcher would see it.
+    expect(await gql.flush()).toEqual([]);
+
+    await page.context().request.post(`${app.origin}/api/login`, {
+      data: { email: 'sam@example.com', password: 'password' },
+    });
+    await page.evaluate(() =>
+      fetch('/graphql', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ operationName: 'Nope', variables: {} }),
+      }),
+    );
+    const [entry] = await gql.flush();
+    expect(entry).toMatchObject({ kind: 'graphql', status: 200, operationName: 'Nope' });
+    expect(entry.errors[0].message).toBe('Unknown operation Nope');
+  });
+
+  test('expectNone accepts errors the UI shows', async ({ page, app }) => {
+    await page.goto(app.url('fixed'));
+    await app.login(page);
+    const errors = watchErrors(page);
+    await page.evaluate(() => {
+      document.cookie = 'ws=work; path=/'; // make the next write stale
+    });
+    await page.getByLabel('Note').fill('hello');
+    await page.getByRole('button', { name: 'Add note' }).click();
+    await expect(page.getByRole('alert')).toContainText('Stale workspace');
+    await expect(errors.expectNone()).rejects.toThrow(/Stale workspace/);
+    await errors.expectNone({ shown: app.errorsShown });
+  });
+});
