@@ -19,7 +19,7 @@ Playwright helpers and a `tabs` fixture for cross-tab consistency tests: act in 
 
 ## Release
 
-- Not published to npm yet. There is no release workflow.
+- Published to npm as `playwright-cross-tab` (0.1.0 on 2026-12-08, from her account). No release workflow yet.
 - `prepublishOnly` runs `npm test`.
 
 ## Rules
