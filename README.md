@@ -1,5 +1,7 @@
 # playwright-cross-tab
 
+[![npm](https://img.shields.io/npm/v/playwright-cross-tab)](https://www.npmjs.com/package/playwright-cross-tab)
+
 Playwright helpers for testing what happens when one user has two tabs open.
 
 ![Terminal animation of playwright-cross-tab running](https://raw.githubusercontent.com/stavares843/playwright-cross-tab/main/docs/playwright-cross-tab.gif)
