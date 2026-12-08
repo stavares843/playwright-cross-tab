@@ -48,10 +48,9 @@ contextSwitchPropagates: tab A changed context to 'work' but tab B still reports
 ## Install
 
 ```sh
-npm install --save-dev github:stavares843/playwright-cross-tab
+npm install --save-dev playwright-cross-tab
 ```
 
-Not on npm yet: the first npm release is on December 8, 2026.
 
 `@playwright/test` is a peer dependency (1.40 or later). The test suite runs
 against 1.65 on Node 20, 22 and 24; older Playwright versions in the peer
