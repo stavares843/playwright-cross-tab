@@ -1,6 +1,6 @@
 {
   "name": "playwright-cross-tab",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Playwright helpers for cross-tab consistency tests: act in one tab, check that the other tab follows (workspace switch, logout, role change, stale writes)",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
