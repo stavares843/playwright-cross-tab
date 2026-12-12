@@ -2,7 +2,8 @@
 
 [![npm](https://img.shields.io/npm/v/playwright-cross-tab)](https://www.npmjs.com/package/playwright-cross-tab)
 
-Playwright helpers for testing what happens when one user has two tabs open.
+Playwright helpers for multi-tab tests: act in one tab and check the other
+tabs follow a logout, workspace switch or role change.
 
 ![Terminal animation of playwright-cross-tab running](https://raw.githubusercontent.com/stavares843/playwright-cross-tab/main/docs/playwright-cross-tab.gif)
 
