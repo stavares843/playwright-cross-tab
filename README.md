@@ -441,6 +441,13 @@ loads the `.ts` specs itself. The demo app in `test/demo` stays plain
 JavaScript: the browser loads its page script as is, and `npm run demo` starts
 its server with plain `node`.
 
+## Related tools
+
+- [playwright-fake-media](https://github.com/stavares843/playwright-fake-media): give the browser a fake camera and microphone fed from a video file
+- [inbox-otp](https://github.com/stavares843/inbox-otp): wait for the sign-in email and pull out the code or link
+- [layout-guards](https://github.com/stavares843/layout-guards): catch broken mobile and responsive layouts
+- [playwright-jira-comments](https://github.com/stavares843/playwright-jira-comments): post Playwright results as one Jira comment per issue
+
 ## License
 
 MIT
